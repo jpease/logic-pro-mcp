@@ -1115,13 +1115,16 @@ actor LogicProServer {
                 // #1565: observed before the work touches Logic, completed when the work returns,
                 // which may be after the deadline: abandoned work still loads Logic.
                 let cpuArrival = cpuObserver?.arrive()
+                let focusFree = FocusFreeRenderPath.covers(tool: tool, command: command)
                 let workTask = Task.detached(priority: .userInitiated) {
                     defer { if cpuArrival != nil { cpuObserver?.complete() } }
                     if ownedObservationRead && callerCancellation.isCancelled {
                         withUnsafeCurrentTask { $0?.cancel() }
                     }
                     let result = await OperationTraceContext.$current.withValue(traceContext) {
-                        await work()
+                        await FocusFreeRenderPath.$isActive.withValue(focusFree) {
+                            await work()
+                        }
                     }
                     callerCancellation.clear()
                     if let heldClaim { heldMutationGate?.release(heldClaim) }
