@@ -109,6 +109,7 @@ final class FakeAXRuntimeBuilder: @unchecked Sendable {
         performActionHandler: (@Sendable (AXUIElement, String) -> Bool)?,
         performActionResultHandler: (@Sendable (AXUIElement, String) -> Result<Void, AXHelpers.AXStatusError>)? = nil,
         elementAtPosition: (@Sendable (AXUIElement, CGPoint) -> Result<AXUIElement?, AXHelpers.AXStatusError>)? = nil,
+        childAtIndexResultHandler: (@Sendable (AXUIElement, Int) -> Result<AXUIElement?, AXHelpers.AXStatusError>?)? = nil,
         executeAppleScript: @escaping @Sendable (String) async -> ChannelResult = {
             await AppleScriptChannel.executeAppleScript($0)
         }
@@ -183,7 +184,15 @@ final class FakeAXRuntimeBuilder: @unchecked Sendable {
                 return .success(bridge(attributes[key(for: element)]?[attribute]))
             },
             performActionResult: performActionResultHandler,
-            elementAtPosition: elementAtPosition
+            elementAtPosition: elementAtPosition,
+            // Like `childrenResult`: without it a one-member read would reach the live AX API.
+            childAtIndexResult: { [self] element, index in
+                if let handled = childAtIndexResultHandler?(element, index) {
+                    return handled
+                }
+                let members = children[key(for: element)] ?? []
+                return .success(members.indices.contains(index) ? members[index] : nil)
+            }
         )
     }
 
@@ -206,6 +215,7 @@ final class FakeAXRuntimeBuilder: @unchecked Sendable {
         setAttributeHandler: (@Sendable (AXUIElement, String, CFTypeRef) -> Bool)?,
         performActionHandler: (@Sendable (AXUIElement, String) -> Bool)?,
         performActionResultHandler: (@Sendable (AXUIElement, String) -> Result<Void, AXHelpers.AXStatusError>)? = nil,
+        childAtIndexResultHandler: (@Sendable (AXUIElement, Int) -> Result<AXUIElement?, AXHelpers.AXStatusError>?)? = nil,
         executeAppleScript: @escaping @Sendable (String) async -> ChannelResult = {
             await AppleScriptChannel.executeAppleScript($0)
         }
@@ -220,7 +230,8 @@ final class FakeAXRuntimeBuilder: @unchecked Sendable {
                 childrenResultHandler: childrenResultHandler,
                 setAttributeHandler: setAttributeHandler,
                 performActionHandler: performActionHandler,
-                performActionResultHandler: performActionResultHandler
+                performActionResultHandler: performActionResultHandler,
+                childAtIndexResultHandler: childAtIndexResultHandler
             ),
             executeAppleScript: executeAppleScript
         )
