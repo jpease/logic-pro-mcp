@@ -659,6 +659,13 @@ extension AXLogicProElements {
         let identifier = try metadata(kAXIdentifierAttribute)
         let description = try metadata(kAXDescriptionAttribute, deferCandidateTextFailure: role != nil)
         let title = try metadata(kAXTitleAttribute, deferCandidateTextFailure: role != nil)
+        // Logic 13's Browser panel, a direct child of the window this walk starts at, holds
+        // thousands of result rows and no Mixer (it held this walk for minutes). Decided from the
+        // metadata already read, so the skip costs no read of its own.
+        if depth == 1, AXHelpers.isBrowserPanel(role: role, description: description) {
+            Log.debug("Mixer search skips the window's Browser panel", subsystem: "ax")
+            return false
+        }
         // Read the existing child census before deciding whether Inspector Help
         // can affect this node or a subtree. A failed read still hides possible
         // strips; it is never an observed leaf.
@@ -791,7 +798,11 @@ extension AXLogicProElements {
             }
         }
 
-        for child in children {
+        // Outside an absence proof a long table or outline is not descended into; its role is
+        // already read.
+        let walked = !requiresCompleteAbsence
+            && AXHelpers.prunesRowContainer(role: role, childCount: children.count) ? [] : children
+        for child in walked {
             if try collectMixerAreaCandidates(
                 child,
                 runtime: runtime,

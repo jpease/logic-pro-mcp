@@ -57,7 +57,8 @@ extension AccessibilityChannel {
                     layoutItems: result.layoutItemCount,
                     nonRegion: result.nonRegionCount,
                     trackHeaders: result.trackHeaderCount,
-                    trackHeadersInViewport: result.trackHeadersWithinViewport
+                    trackHeadersInViewport: result.trackHeadersWithinViewport,
+                    unreadableContentMembers: result.unreadableContentMembers
                 )
             ))
         }
@@ -90,8 +91,13 @@ extension AccessibilityChannel {
         /// Computed from those same AX headers, never from cache counts or guessed metadata.
         let trackHeadersWithStackVisibilityGaps: Int
 
+        /// Members of the Track Content group that did not read (see
+        /// `AXHelpers.childrenMemberwise`). One of them may hold a region, so any is incompleteness.
+        var unreadableContentMembers = 0
+
         /// Conditional coverage of the observed arrangement: every exposed header was in view,
-        /// its stack visibility was readable/noncollapsed, and no found region was dropped.
+        /// its stack visibility was readable/noncollapsed, no found region was dropped, and every
+        /// member of the Track Content group read.
         /// These local checks still do not establish hidden-track or virtualized-population coverage.
         ///
         /// Zero headers is NOT complete: with nothing to bound the claim there is nothing to have
@@ -102,6 +108,7 @@ extension AccessibilityChannel {
                 && trackHeadersWithinViewport == trackHeaderCount
                 && regionItemsOutsideViewport == 0
                 && trackHeadersWithStackVisibilityGaps == 0
+                && unreadableContentMembers == 0
         }
     }
 
@@ -233,9 +240,23 @@ extension AccessibilityChannel {
             return (pair.offset, p.y + s.height / 2)
         }
 
-        let items = AXHelpers.findAllDescendants(
-            of: content, role: "AXLayoutItem", maxDepth: 10, runtime: runtime.ax
-        )
+        // Logic 13 puts one lane per track under this group, and its AXChildren read fails as a
+        // whole when one member cannot be vended, so the members are read one at a time then.
+        let contentMembers: AXHelpers.MemberwiseChildren
+        switch AXHelpers.childrenMemberwise(content, runtime: runtime.ax) {
+        case let .success(read):
+            contentMembers = read
+        case .failure:
+            // Nothing read, so at least one member is unaccounted for.
+            contentMembers = AXHelpers.MemberwiseChildren(members: [], unreadable: 1)
+        }
+        let layoutItemRole = kAXLayoutItemRole as String
+        let items = contentMembers.members.flatMap { member -> [AXUIElement] in
+            let own = AXHelpers.getRole(member, runtime: runtime.ax) == layoutItemRole ? [member] : []
+            return own + AXHelpers.findAllDescendants(
+                of: member, role: layoutItemRole, maxDepth: 9, runtime: runtime.ax
+            )
+        }
         var regions: [(item: AXUIElement, info: RegionInfo)] = []
         var nonRegionCount = 0
         var regionItemsOutsideViewport = 0
@@ -282,7 +303,8 @@ extension AccessibilityChannel {
                 headerIsWithinViewport($0, within: window, runtime: runtime.ax)
             }.count,
             regionItemsOutsideViewport: regionItemsOutsideViewport,
-            trackHeadersWithStackVisibilityGaps: stackVisibilityGaps
+            trackHeadersWithStackVisibilityGaps: stackVisibilityGaps,
+            unreadableContentMembers: contentMembers.unreadable
         ))
     }
 

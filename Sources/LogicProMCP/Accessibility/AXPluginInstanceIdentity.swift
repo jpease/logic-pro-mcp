@@ -439,7 +439,8 @@ public enum AXPluginInstanceIdentity {
             attributeValueResult: attribute,
             performActionResult: base.performActionResult,
             attributeValuesResult: batch,
-            helpReadsAreGuarded: true
+            helpReadsAreGuarded: true,
+            childAtIndexResult: base.childAtIndexResult
         )
     }
 }

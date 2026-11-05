@@ -36,6 +36,9 @@ enum AXHelpers {
         /// Both scalar seams delegate through the helpers and therefore perform
         /// their own fresh Help guard. This is delegation, not stored permission.
         let helpReadsAreGuarded: Bool
+        /// Injectable one-member children seam (`AXUIElementCopyAttributeValues` at one index).
+        /// `nil` means "use the production read".
+        let childAtIndexResult: (@Sendable (AXUIElement, Int) -> Result<AXUIElement?, AXStatusError>)?
 
         /// Explicit memberwise initializer, replacing the compiler-synthesized one so
         /// `childrenResult` can default to `nil`. Every existing construction that omits
@@ -55,7 +58,8 @@ enum AXHelpers {
             performActionResult: (@Sendable (AXUIElement, String) -> Result<Void, AXStatusError>)? = nil,
             elementAtPosition: (@Sendable (AXUIElement, CGPoint) -> Result<AXUIElement?, AXStatusError>)? = nil,
             attributeValuesResult: (@Sendable (AXUIElement, [String]) -> Result<[AnyObject], AXStatusError>)? = nil,
-            helpReadsAreGuarded: Bool = false
+            helpReadsAreGuarded: Bool = false,
+            childAtIndexResult: (@Sendable (AXUIElement, Int) -> Result<AXUIElement?, AXStatusError>)? = nil
         ) {
             self.axApp = axApp
             self.attributeValue = attributeValue
@@ -72,6 +76,7 @@ enum AXHelpers {
             self.elementAtPosition = elementAtPosition
             self.attributeValuesResult = attributeValuesResult
             self.helpReadsAreGuarded = helpReadsAreGuarded
+            self.childAtIndexResult = childAtIndexResult
         }
 
         static let production = Runtime(
@@ -577,6 +582,74 @@ enum AXHelpers {
         return projectChildrenStatus(status, value)
     }
 
+    /// One member of an element's children, read on its own. `nil` is an index AX answered with
+    /// no element.
+    static func childResult(
+        at index: Int,
+        of element: AXUIElement,
+        runtime: Runtime = .production
+    ) -> Result<AXUIElement?, AXStatusError> {
+        if let injected = runtime.childAtIndexResult {
+            return injected(element, index)
+        }
+        var values: CFArray?
+        let status = AXUIElementCopyAttributeValues(
+            element, kAXChildrenAttribute as CFString, index, 1, &values
+        )
+        guard status == .success else { return .failure(AXStatusError(raw: status.rawValue)) }
+        guard let values else { return .success(nil) }
+        return .success(decodeChildrenArray(values).first)
+    }
+
+    /// An element's children, and how many of them could not be read.
+    struct MemberwiseChildren {
+        let members: [AXUIElement]
+        let unreadable: Int
+    }
+
+    /// An element's children, read one member at a time when the whole-list read fails.
+    ///
+    /// AX vends `AXChildren` as one array, and one member it cannot produce fails the whole read
+    /// with `kAXErrorFailure` (-25200). Measured on Logic 13.0, 2026-11-05: the arrange window's
+    /// `Tracks contents` group reports 9 children by count, its `AXChildren` read fails with -25200,
+    /// and reading index by index returns 7 of them (the per-track lanes holding the regions, and
+    /// automation-lane buttons) while 2 indices fail. Read as a whole it looked empty, so a project
+    /// with three regions reported none.
+    ///
+    /// Only -25200 is read member by member; an absence is an empty list, and any other failure is
+    /// returned. `unreadable` counts the members that did not read, so a caller can decline a
+    /// completeness claim it would otherwise make.
+    static func childrenMemberwise(
+        _ element: AXUIElement,
+        runtime: Runtime = .production
+    ) -> Result<MemberwiseChildren, AXStatusError> {
+        switch childrenResult(element, runtime: runtime) {
+        case let .success(children):
+            return .success(MemberwiseChildren(members: children, unreadable: 0))
+        case let .failure(error) where error.isDefinitiveAbsence:
+            return .success(MemberwiseChildren(members: [], unreadable: 0))
+        case let .failure(error) where error == AXStatusError(raw: AXError.failure.rawValue):
+            guard let count = runtime.childCount(element) else { return .failure(error) }
+            var members: [AXUIElement] = []
+            var unreadable = 0
+            for index in 0..<count {
+                switch childResult(at: index, of: element, runtime: runtime) {
+                case let .success(member?):
+                    members.append(member)
+                case .success(nil), .failure:
+                    unreadable += 1
+                }
+            }
+            Log.debug(
+                "AXChildren failed (-25200); read \(members.count) of \(count) members one at a time",
+                subsystem: "ax"
+            )
+            return .success(MemberwiseChildren(members: members, unreadable: unreadable))
+        case let .failure(error):
+            return .failure(error)
+        }
+    }
+
     /// Decode a raw `kAXChildrenAttribute` value into `[AXUIElement]`, guarding
     /// the `CFArray` downcast (H-6 parity with getPosition/getSize). A malformed
     /// or mocked children attribute that is NOT a CFArray would make
@@ -670,7 +743,8 @@ enum AXHelpers {
     }
 
     /// Recursive version of findChild. Searches the entire subtree via DFS.
-    /// Use sparingly — deep trees can be slow.
+    /// Use sparingly — deep trees can be slow. A row container below `element` is walked as
+    /// `walkChildren` describes.
     static func findDescendant(
         of element: AXUIElement,
         role: String? = nil,
@@ -681,9 +755,30 @@ enum AXHelpers {
         observingRole: (AXUIElement, String?) -> Void = { _, _ in },
         observingChildren: (AXUIElement, [AXUIElement]) -> Void = { _, _ in }
     ) -> AXUIElement? {
+        firstDescendant(
+            of: element, role: role, title: title, identifier: identifier,
+            maxDepth: maxDepth, isRoot: true, runtime: runtime,
+            observingRole: observingRole, observingChildren: observingChildren
+        )
+    }
+
+    private static func firstDescendant(
+        of element: AXUIElement,
+        role: String?,
+        title: String?,
+        identifier: String?,
+        maxDepth: Int,
+        isRoot: Bool,
+        runtime: Runtime,
+        observingRole: (AXUIElement, String?) -> Void,
+        observingChildren: (AXUIElement, [AXUIElement]) -> Void
+    ) -> AXUIElement? {
         guard maxDepth > 0 else { return nil }
-        let children = getChildren(element, runtime: runtime)
-        observingChildren(element, children)
+        let read = getChildren(element, runtime: runtime)
+        observingChildren(element, read)
+        let children = isRoot
+            ? walkRootChildren(of: element, from: read, runtime: runtime)
+            : walkChildren(of: element, from: read, runtime: runtime)
         for child in children {
             let roleMatch: Bool
             if let role {
@@ -696,9 +791,9 @@ enum AXHelpers {
                identifier == nil || getIdentifier(child, runtime: runtime) == identifier {
                 return child
             }
-            if let found = findDescendant(
+            if let found = firstDescendant(
                 of: child, role: role, title: title, identifier: identifier,
-                maxDepth: maxDepth - 1, runtime: runtime,
+                maxDepth: maxDepth - 1, isRoot: false, runtime: runtime,
                 observingRole: observingRole, observingChildren: observingChildren
             ) {
                 return found
@@ -792,7 +887,7 @@ enum AXHelpers {
     ) -> Census {
         var hits: [AXUIElement] = []
         collectMatching(of: element, role: role, title: title, identifier: identifier,
-                        maxDepth: maxDepth, runtime: runtime, into: &hits)
+                        maxDepth: maxDepth, isRoot: true, runtime: runtime, into: &hits)
         return Census(element: hits.count == 1 ? hits[0] : nil, candidates: hits.count, matches: hits)
     }
 
@@ -877,6 +972,11 @@ enum AXHelpers {
                     guard permittingRead() else { return .failure(.init(raw: AXError.cannotComplete.rawValue)) }
                     if actualRole == role { hits.append(child) }
                     if readsChildren { observingChildren(child, descendants) }
+                    // A best-effort walk leaves a long table unread; the role is already in hand.
+                    if !requiresCompleteTraversal,
+                       prunesRowContainer(role: actualRole, childCount: descendants.count) {
+                        continue
+                    }
                     if case .failure(let error) = visit(descendants, remaining: remaining - 1) { return .failure(error) }
                 }
                 return .success(())
@@ -893,6 +993,7 @@ enum AXHelpers {
             title: title,
             identifier: identifier,
             maxDepth: maxDepth,
+            isRoot: true,
             runtime: runtime,
             requiresCompleteTraversal: requiresCompleteTraversal,
             permittingRead: permittingRead,
@@ -917,11 +1018,15 @@ enum AXHelpers {
         title: String?,
         identifier: String?,
         maxDepth: Int,
+        isRoot: Bool,
         runtime: Runtime,
         into results: inout [AXUIElement]
     ) {
         guard maxDepth > 0 else { return }
-        for child in getChildren(element, runtime: runtime) {
+        let children = isRoot
+            ? walkRootChildren(of: element, runtime: runtime)
+            : walkChildren(of: element, runtime: runtime)
+        for child in children {
             let roleMatch = role == nil || getRole(child, runtime: runtime) == role
             let titleMatch = title == nil || getTitle(child, runtime: runtime) == title
             let idMatch = identifier == nil || getIdentifier(child, runtime: runtime) == identifier
@@ -929,7 +1034,7 @@ enum AXHelpers {
                 results.append(child)
             }
             collectMatching(of: child, role: role, title: title, identifier: identifier,
-                            maxDepth: maxDepth - 1, runtime: runtime, into: &results)
+                            maxDepth: maxDepth - 1, isRoot: false, runtime: runtime, into: &results)
         }
     }
 
@@ -939,6 +1044,7 @@ enum AXHelpers {
         title: String?,
         identifier: String?,
         maxDepth: Int,
+        isRoot: Bool,
         runtime: Runtime,
         requiresCompleteTraversal: Bool,
         permittingRead: () -> Bool,
@@ -948,7 +1054,7 @@ enum AXHelpers {
     ) -> Result<Void, AXStatusError> {
         guard maxDepth > 0 || requiresCompleteTraversal else { return .success(()) }
         guard permittingRead() else { return .failure(AXStatusError(raw: AXError.cannotComplete.rawValue)) }
-        let children: [AXUIElement]
+        var children: [AXUIElement]
         switch childrenResult(element, runtime: runtime) {
         case let .success(observed):
             children = observed
@@ -958,9 +1064,22 @@ enum AXHelpers {
         case let .failure(error):
             return .failure(error)
         }
+        if isRoot {
+            guard permittingRead() else { return .failure(AXStatusError(raw: AXError.cannotComplete.rawValue)) }
+            children = walkRootChildren(of: element, from: children, runtime: runtime)
+        }
         // Opt-in proof readers cannot treat a depth-bound, unvisited subtree as empty.
         if maxDepth <= 0 {
             return children.isEmpty ? .success(()) : .failure(AXStatusError(raw: AXError.cannotComplete.rawValue))
+        }
+        // A proof reader reads every row of a long table; only a best-effort walk leaves one unread.
+        if !isRoot && !requiresCompleteTraversal {
+            switch walkChildrenResult(of: element, from: children, runtime: runtime) {
+            case let .success(walked):
+                children = walked
+            case let .failure(error):
+                return .failure(error)
+            }
         }
         for child in children {
             guard permittingRead() else { return .failure(AXStatusError(raw: AXError.cannotComplete.rawValue)) }
@@ -987,6 +1106,7 @@ enum AXHelpers {
                 title: title,
                 identifier: identifier,
                 maxDepth: maxDepth - 1,
+                isRoot: false,
                 runtime: runtime,
                 requiresCompleteTraversal: requiresCompleteTraversal,
                 permittingRead: permittingRead,
@@ -1056,6 +1176,7 @@ enum AXHelpers {
     }
 
     /// Collect all descendants matching criteria. Useful for enumerating track headers, etc.
+    /// A row container below `element` is walked as `walkChildren` describes.
     static func findAllDescendants(
         of element: AXUIElement,
         role: String? = nil,
@@ -1066,7 +1187,7 @@ enum AXHelpers {
         observingChildren: (AXUIElement, [AXUIElement]) -> Void = { _, _ in }
     ) -> [AXUIElement] {
         var results: [AXUIElement] = []
-        collectDescendants(of: element, role: role, maxDepth: maxDepth, runtime: runtime,
+        collectDescendants(of: element, role: role, maxDepth: maxDepth, isRoot: true, runtime: runtime,
             batchingRoleAndChildren: batchingRoleAndChildren,
             observingRole: observingRole, observingChildren: observingChildren, into: &results)
         return results
@@ -1076,6 +1197,7 @@ enum AXHelpers {
         of element: AXUIElement,
         role: String?,
         maxDepth: Int,
+        isRoot: Bool,
         runtime: Runtime,
         batchingRoleAndChildren: Bool,
         sampledChildren: [AXUIElement]? = nil,
@@ -1084,8 +1206,15 @@ enum AXHelpers {
         into results: inout [AXUIElement]
     ) {
         guard maxDepth > 0 else { return }
-        let children = sampledChildren ?? getChildren(element, runtime: runtime)
-        observingChildren(element, children)
+        let read = sampledChildren ?? getChildren(element, runtime: runtime)
+        observingChildren(element, read)
+        // A batched walk takes only the reads it was asked for, so the walk rules below, which
+        // read roles and descriptions of their own, are left to unbatched walks.
+        let children = batchingRoleAndChildren
+            ? read
+            : isRoot
+                ? walkRootChildren(of: element, from: read, runtime: runtime)
+                : walkChildren(of: element, from: read, runtime: runtime)
         for child in children {
             let matches: Bool
             var childChildren: [AXUIElement]?
@@ -1107,10 +1236,127 @@ enum AXHelpers {
             if matches {
                 results.append(child)
             }
-            collectDescendants(of: child, role: role, maxDepth: maxDepth - 1, runtime: runtime,
+            collectDescendants(of: child, role: role, maxDepth: maxDepth - 1, isRoot: false, runtime: runtime,
                 batchingRoleAndChildren: batchingRoleAndChildren, sampledChildren: childChildren,
                 observingRole: observingRole, observingChildren: observingChildren, into: &results)
         }
+    }
+
+    /// A table or outline with more children than this is not descended into by a walk that passes
+    /// through it.
+    static let walkRowContainerLimit = 64
+
+    private static let walkRowContainerRoles: Set<String> = [
+        kAXTableRole as String,
+        kAXOutlineRole as String,
+    ]
+
+    /// The children a descendant walk starts from: all of the root's, except that a window's
+    /// Browser panel is left out.
+    ///
+    /// Logic Pro 13 replaced the Library with a Browser, a direct child of the arrange window whose
+    /// results table vends every result as a row. Measured on Logic 13.0 with the Instruments
+    /// filter: 6,219 children, 53 rows on screen, and about 0.7 ms per attribute read on an
+    /// off-screen row against 0.04 ms on screen. The table sits 8 levels under the window, so every
+    /// deeper walk from the window read all of it: `get_regions`' group walk had not finished after
+    /// 60 s, and the poller's Mixer search held the Accessibility channel for minutes while the
+    /// tools queued behind it ran out their deadlines. Nothing a walk from the window looks for is
+    /// in the Browser, and its rows carry patch names a name lookup could mistake for a track.
+    ///
+    /// A child whose role or description does not read stays in the walk.
+    static func walkRootChildren(of root: AXUIElement, runtime: Runtime) -> [AXUIElement] {
+        walkRootChildren(of: root, from: getChildren(root, runtime: runtime), runtime: runtime)
+    }
+
+    /// `walkRootChildren` over children the caller has already read.
+    static func walkRootChildren(
+        of root: AXUIElement,
+        from children: [AXUIElement],
+        runtime: Runtime
+    ) -> [AXUIElement] {
+        // The arrange window is an `AXStandardWindow` (the subrole upstream's project-window checks
+        // also require). Its subrole is read instead of its role, and the children's descriptions
+        // only under one: upstream's dialog and track-header lookups count role reads on windows and
+        // headers and description reads on name fields, and a walk rooted anywhere else reads
+        // nothing of its children it did not read before.
+        guard getAttribute(root, kAXSubroleAttribute as String, runtime: runtime) as String?
+                == (kAXStandardWindowSubrole as String) else { return children }
+        return children.filter { child in
+            guard isBrowserPanel(child, runtime: runtime) else { return true }
+            Log.debug("walk skips the window's Browser panel", subsystem: "ax")
+            return false
+        }
+    }
+
+    /// A window child described as Logic 13's Browser panel. The description is read first and the
+    /// role only for a child described as the Browser, so a walk adds no role read to any other
+    /// child (upstream's track-header lookups count those reads).
+    static func isBrowserPanel(_ element: AXUIElement, runtime: Runtime) -> Bool {
+        let description = getDescription(element, runtime: runtime)
+        guard AXLocalePolicy.browserPanelLabel.matches(description) else { return false }
+        return isBrowserPanel(role: getRole(element, runtime: runtime), description: description)
+    }
+
+    /// `isBrowserPanel` from a role and description the caller has already read.
+    static func isBrowserPanel(role: String?, description: String?) -> Bool {
+        role == (kAXGroupRole as String) && AXLocalePolicy.browserPanelLabel.matches(description)
+    }
+
+    /// The children a descendant walk descends into below its root.
+    ///
+    /// A table or outline with more than `walkRowContainerLimit` children is a leaf: the walk does
+    /// not read its rows. The Browser's results table is the measured case (see `walkRootChildren`);
+    /// a walk that crosses it from elsewhere, or crosses any other long list, pays one attribute
+    /// read per row and cell otherwise. A walk ROOTED at such a container still reads every row, so
+    /// a caller that asks for a container's contents gets all of them, and a census that must be
+    /// complete (`requiresCompleteTraversal`) reads every row of every container it crosses: an
+    /// unread table is not evidence that it holds no match. Both still skip a window's Browser panel.
+    /// A batched walk (`batchingRoleAndChildren`) takes only the reads it was asked for: the batched
+    /// census prunes a long table from the role it already read and does not skip the Browser panel,
+    /// and batched `findAllDescendants` applies neither rule.
+    static func walkChildren(of element: AXUIElement, runtime: Runtime) -> [AXUIElement] {
+        walkChildren(of: element, from: getChildren(element, runtime: runtime), runtime: runtime)
+    }
+
+    /// `walkChildren` over children the caller has already read.
+    static func walkChildren(
+        of element: AXUIElement,
+        from children: [AXUIElement],
+        runtime: Runtime
+    ) -> [AXUIElement] {
+        guard children.count > walkRowContainerLimit,
+              prunesRowContainer(role: getRole(element, runtime: runtime), childCount: children.count) else {
+            return children
+        }
+        return []
+    }
+
+    /// `walkChildren` for a status-preserving walk. A role read that fails with anything other than
+    /// an absence is the walk's failure, like every other read it makes.
+    static func walkChildrenResult(
+        of element: AXUIElement,
+        from children: [AXUIElement],
+        runtime: Runtime
+    ) -> Result<[AXUIElement], AXStatusError> {
+        guard children.count > walkRowContainerLimit else { return .success(children) }
+        switch stringAttributeResult(element, kAXRoleAttribute as String, runtime: runtime) {
+        case let .success(role) where prunesRowContainer(role: role, childCount: children.count):
+            return .success([])
+        case .success:
+            return .success(children)
+        case let .failure(error):
+            return .failure(error)
+        }
+    }
+
+    /// Whether a walk passing through an element with this role and this many children leaves its
+    /// children unread: a table or outline longer than `walkRowContainerLimit`. Logged when it does.
+    static func prunesRowContainer(role: String?, childCount: Int) -> Bool {
+        guard childCount > walkRowContainerLimit, let role, walkRowContainerRoles.contains(role) else {
+            return false
+        }
+        Log.debug("walk does not descend into an \(role) with \(childCount) children", subsystem: "ax")
+        return true
     }
 
     /// Get the number of children without allocating the full array.
