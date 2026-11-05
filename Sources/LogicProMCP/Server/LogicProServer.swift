@@ -1027,12 +1027,15 @@ actor LogicProServer {
                     claimDeadlineEffect: deadlineEffectClaim,
                     allowRouteAfterDeadlineEffect: deadlineRoutePermission
                 )
+                let focusFree = FocusFreeRenderPath.covers(tool: tool, command: command)
                 let workTask = Task.detached(priority: .userInitiated) {
                     if ownedObservationRead && callerCancellation.isCancelled {
                         withUnsafeCurrentTask { $0?.cancel() }
                     }
                     let result = await OperationTraceContext.$current.withValue(traceContext) {
-                        await work()
+                        await FocusFreeRenderPath.$isActive.withValue(focusFree) {
+                            await work()
+                        }
                     }
                     callerCancellation.clear()
                     if let heldClaim { heldMutationGate?.release(heldClaim) }

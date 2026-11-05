@@ -489,6 +489,11 @@ actor ChannelRouter {
                 Log.debug("Channel \(channelID.rawValue) not registered, skipping", subsystem: "router")
                 continue
             }
+            // The CGEvent channel posts global input; the render path does not (`FocusFreeRenderPath`).
+            if channelID == .cgEvent, FocusFreeRenderPath.refuses("the CGEvent channel for \(operation)") {
+                lastError = FocusFreeRenderPath.refusal("the CGEvent channel for \(operation)")
+                continue
+            }
 
             if let failure = midiGroupStartFailures[channelID] {
                 if isBypass {
