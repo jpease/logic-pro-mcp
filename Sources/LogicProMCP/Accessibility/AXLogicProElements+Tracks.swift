@@ -1,4 +1,5 @@
 import ApplicationServices
+import AppKit
 import Foundation
 
 /// Issuance-time, process-local custody. Never encoded or reconstructed from a name/index.
@@ -623,6 +624,12 @@ extension AXLogicProElements {
                     runtime.rungMemory.forget(.railSelectionWrite)
                     return .selected
                 }
+                // Logic 13 acknowledges the rail write without moving the selection and the Mixer
+                // route may be refused or inert: the header click is the rung that moves it.
+                if selectViaHeaderClick(header: header, index: index, runtime: runtime,
+                                        permitted: permitted, willWrite: willWrite) {
+                    return .selected
+                }
                 // Already tried and refused above: the refusal stands.
                 if let mixerRefusal { return .mixerRefused(mixerRefusal) }
                 // Already written and ignored above: the rail write did not land either.
@@ -688,13 +695,46 @@ extension AXLogicProElements {
             }
         }
 
-        // ADR-001 coordinate ban: the former Step 5 (element-derived HID click on
-        // the header's name area) is removed. Step 1 (AXSelectedChildren on the
-        // parent group) is the live-verified primary that actually moves Logic's
-        // selection (v3.0.9, 10/10 indices on a 10-track project), and
-        // `track.select` also routes to the MCU channel — so failing closed here
-        // preserves function without a coordinate fallback.
-        return .failed
+        // Step 5 — Logic 13 fallback (fork-local, outside upstream's ADR-001 coordinate ban):
+        // none of the AX writes above moves the selection on Logic 13.0, but a click on the
+        // header's left edge, clear of its buttons and name field, does (measured 2026-11-05).
+        // It needs Logic frontmost, so the render path (`FocusFreeRenderPath`), which never
+        // activates Logic or sends global input, does not take it.
+        return selectViaHeaderClick(header: header, index: index, runtime: runtime,
+                                    permitted: permitted, willWrite: willWrite) ? .selected : .failed
+    }
+
+    /// The fork-local Logic 13 click rung: true only when the clicked header settles as the only
+    /// selected row. Never taken by the render path, which sends no global input.
+    private static func selectViaHeaderClick(header: AXUIElement, index: Int, runtime: Runtime,
+                                             permitted: () -> Bool, willWrite: (() -> Void)?) -> Bool {
+        guard !FocusFreeRenderPath.isActive, permitted() else { return false }
+        willWrite?()
+        guard clickHeaderLeftEdge(header) else { return false }
+        return waitForExclusiveSelection(of: header, at: index, runtime: runtime)
+    }
+
+    private static func clickHeaderLeftEdge(_ header: AXUIElement) -> Bool {
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(header, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(header, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let posValue = posRef, let sizeValue = sizeRef else { return false }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(posValue as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
+              size.width > 12, size.height > 0 else { return false }
+        guard let logic = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.logic10").first else { return false }
+        logic.activate()
+        usleep(300_000)
+        let point = CGPoint(x: origin.x + 6, y: origin.y + size.height / 2)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { return false }
+            event.post(tap: .cghidEventTap)
+            usleep(60_000)
+        }
+        return true
     }
 
     /// True when `element` is `container` or lies under it, by its parent chain (bounded). An
