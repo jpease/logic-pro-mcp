@@ -336,15 +336,35 @@ struct Logic13BrowserInstrumentTests {
         #expect(!fixture.actions.contains("toggle"))
     }
 
-    @Test func noRowWithTheExactNameIsRefused() async {
+    /// The search ranks by meaning and can leave an exact patch out; the unfiltered Instruments
+    /// list holds every patch, so a search miss is checked there before anything is refused.
+    @Test func aSearchMissIsLoadedFromTheUnfilteredList() async throws {
         let fixture = BrowserFixture(
             browserOpen: false,
             results: ["Studio Grand": ["Studio Grand Bright"]]
         )
         let (result, _) = await Self.load(fixture)
+        try #require(result.isSuccess, "\(result.message)")
+        let payload = Self.decode(result.message)
+        #expect(payload["state"] as? String == "A")
+        #expect(payload["browser_unfiltered_scan"] as? Bool == true)
+        #expect(payload["browser_exact_matches"] as? Int == 1)
+        #expect(fixture.selectedRowNames == ["Studio Grand"])
+        #expect(!fixture.browserShown)
+        #expect(payload["browser_restored"] as? Bool == true)
+    }
+
+    /// Neither the search nor the unfiltered list holds the exact name: refused, nothing selected.
+    @Test func noRowWithTheExactNameIsRefused() async {
+        let fixture = BrowserFixture(
+            browserOpen: false,
+            results: ["Velvet Keys": ["Velvet Keys Bright"]]
+        )
+        let (result, _) = await Self.load(fixture, path: "Piano/Velvet Keys")
         let payload = Self.decode(result.message)
         #expect(payload["error"] as? String == "path_not_in_library")
         #expect(payload["precondition"] as? String == "browser_no_exact_match")
+        #expect(payload["browser_unfiltered_scan"] as? Bool == true)
         #expect(fixture.selectedRowNames.isEmpty)
         #expect(!fixture.browserShown)
         #expect(payload["browser_restored"] as? Bool == true)
