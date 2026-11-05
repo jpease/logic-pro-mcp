@@ -219,7 +219,8 @@ private struct StemExportPanelAXFixture {
         actionEffectsOccur: Bool = true,
         failPanelChildrenRead: Bool = false,
         usesStemPopupStructure: Bool = true,
-        unreadablePerTrackPopupRole: Bool = false
+        unreadablePerTrackPopupRole: Bool = false,
+        unreadableRoleFileRow: Bool = false
     ) {
         let builder = FakeAXRuntimeBuilder()
         let app = builder.element(1)
@@ -293,6 +294,9 @@ private struct StemExportPanelAXFixture {
             cancel = button
         }
 
+        // A file-browser row still loading: it reads no role at all.
+        let loadingFileRow = builder.element(30)
+        if unreadableRoleFileRow { panelChildren.append(loadingFileRow) }
         builder.setChildren(panel, panelChildren)
         builder.setAttribute(app, kAXWindowsAttribute as String, [panel])
 
@@ -1618,7 +1622,11 @@ struct Issue369StemExportTests {
         #expect(refusedAtPerTrackGuard)
     }
 
-    @Test("a descendant with no readable role makes the stem-panel census unavailable")
+    /// An element with no readable role is left out of the census (Logic 13's file browser loads
+    /// rows while it is read), so it cannot stand in for the per-track popup: with that popup's role
+    /// unreadable only five popups are counted, the panel is not recognised, and Cancel is not
+    /// authorized.
+    @Test("a per-track popup with no readable role leaves the stem panel unrecognised")
     func unreadableDescendantRoleDoesNotDisappearFromCensus() {
         let fixture = StemExportPanelAXFixture(
             popupValue: "One File per Track",
@@ -1628,11 +1636,23 @@ struct Issue369StemExportTests {
         )
         let surface = AXSurface(runtime: fixture.runtime)
 
-        let censusWasUnavailable = surface.exportPanelPresence() == .unavailable
-        #expect(censusWasUnavailable)
+        let panelWasNotRecognised = surface.exportPanelPresence() == .absent
+        #expect(panelWasNotRecognised)
         surface.closeExportPanel()
         let unreadableRoleDidNotAuthorizeCancel = fixture.state.cancelActionAttempts == 0
         #expect(unreadableRoleDidNotAuthorizeCancel)
+    }
+
+    @Test("a loading file row with no readable role does not hide a complete stem panel")
+    func roleLessFileRowIsLeftOutOfTheCensus() {
+        let fixture = StemExportPanelAXFixture(
+            popupValue: "One File per Track",
+            exportButtonTitle: "Export",
+            cancelButtonTitle: "Cancel",
+            unreadableRoleFileRow: true
+        )
+        let panelWasRecognised = AXSurface(runtime: fixture.runtime).exportPanelPresence() == .present
+        #expect(panelWasRecognised)
     }
 
     @Test("an unmeasured stem-export panel states that it was left open")
