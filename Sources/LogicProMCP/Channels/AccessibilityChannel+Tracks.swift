@@ -2034,6 +2034,12 @@ extension AccessibilityChannel {
         return .error("No track is currently selected")
     }
 
+    /// `track.select` parameter that skips bringing Logic forward: `"false"` selects through the AX
+    /// ladder alone, and the readback decides whether that landed. Track delete passes it. On Logic
+    /// 13.0 (2026-11-05) a delete whose select activated Logic first was refused with the selection
+    /// unverified, and the same delete selecting without activation was verified and deleted.
+    static let selectActivateParam = "activate"
+
     static func defaultSelectTrack(
         params: [String: String],
         runtime: AXLogicProElements.Runtime = .production,
@@ -2068,12 +2074,12 @@ extension AccessibilityChannel {
         // v3.0.3+ — activate Logic so the frontmost-dependent AX selection can
         // land, then go through the AX-native selection ladder (ADR-001: no
         // coordinate fallback — fail closed if every AX step is rejected).
-        // The render path (`FocusFreeRenderPath`, e.g. track delete) never activates: it selects
-        // through the AX ladder alone, and the readback below decides whether that landed.
+        // The render path (`FocusFreeRenderPath`) and callers passing `activate: "false"` never
+        // activate: they select through the AX ladder alone.
         // Elsewhere Logic is activated only when a read says it is not frontmost, at the first such
         // read of a bounded wait for two stable reads. A selection write needs Logic in front, so
         // when that cannot be acquired nothing is written.
-        if !FocusFreeRenderPath.isActive {
+        if !FocusFreeRenderPath.isActive, params[selectActivateParam] != "false" {
             guard await acquireLogicFrontmost(processRuntime: processRuntime) else {
                 return .error(HonestContract.encodeStateC(
                     error: .logicNotFrontmost,
