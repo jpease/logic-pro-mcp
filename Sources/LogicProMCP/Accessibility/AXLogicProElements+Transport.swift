@@ -861,6 +861,44 @@ extension AXLogicProElements {
         })
     }
 
+    /// The control bar's Playhead Position sliders by component: always `bar` and `beat`, plus
+    /// `subdivision` and `tick` when the display mode shows them (Beats & Project shows two,
+    /// Beats shows four). Nil when the group is not exactly one, when bar or beat is missing,
+    /// or when two sliders carry the same component label — a stepper must not guess which one
+    /// it is moving.
+    static func playheadPositionSliders(
+        runtime: Runtime = .production
+    ) -> [TransportPositionComponent: AXUIElement]? {
+        guard let controlBar = getControlBar(runtime: runtime) else { return nil }
+        let groups = AXHelpers.findAllDescendants(
+            of: controlBar, role: kAXGroupRole, maxDepth: 8, runtime: runtime.ax
+        ).filter {
+            AXLocalePolicy.playheadPositionGroupLabel.matches(
+                AXHelpers.getDescription($0, runtime: runtime.ax), mode: .exactStrict
+            )
+        }
+        guard groups.count == 1 else { return nil }
+        let labels: [(TransportPositionComponent, AXLocalePolicy.LabelSet)] = [
+            (.bar, AXLocalePolicy.barSliderLabel),
+            (.beat, AXLocalePolicy.beatSliderLabel),
+            (.subdivision, AXLocalePolicy.subdivisionSliderLabel),
+            (.tick, AXLocalePolicy.tickSliderLabel),
+        ]
+        var sliders: [TransportPositionComponent: AXUIElement] = [:]
+        for slider in AXHelpers.findAllDescendants(
+            of: groups[0], role: kAXSliderRole, maxDepth: 8, runtime: runtime.ax
+        ) {
+            let description = AXHelpers.getDescription(slider, runtime: runtime.ax)
+            guard let component = labels.first(where: {
+                $0.1.matches(description, mode: .exactStrict)
+            })?.0 else { continue }
+            guard sliders[component] == nil else { return nil }
+            sliders[component] = slider
+        }
+        guard sliders[.bar] != nil, sliders[.beat] != nil else { return nil }
+        return sliders
+    }
+
     /// Find the 템포 / Tempo slider in Logic's control bar. Double-clicking
     /// this slider opens an inline numeric-entry overlay (see
     /// AXMouseHelper.doubleClick for the exact interaction).

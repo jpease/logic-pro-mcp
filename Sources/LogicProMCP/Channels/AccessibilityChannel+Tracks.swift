@@ -2068,16 +2068,20 @@ extension AccessibilityChannel {
         // v3.0.3+ — activate Logic so the frontmost-dependent AX selection can
         // land, then go through the AX-native selection ladder (ADR-001: no
         // coordinate fallback — fail closed if every AX step is rejected).
-        // Logic is activated only when a read says it is not frontmost, at the first such read of a
-        // bounded wait for two stable reads. A selection write needs Logic in front, so when that
-        // cannot be acquired nothing is written.
-        guard await acquireLogicFrontmost(processRuntime: processRuntime) else {
-            return .error(HonestContract.encodeStateC(
-                error: .logicNotFrontmost,
-                hint: "Logic could not be confirmed frontmost before selecting track \(index); nothing was "
-                    + "written and the invocation terminated after bounded acquisition.",
-                extras: terminalNoHumanExtras(["requested": index, "frontmost_error": "logic_not_frontmost"])
-            ))
+        // The render path (`FocusFreeRenderPath`, e.g. track delete) never activates: it selects
+        // through the AX ladder alone, and the readback below decides whether that landed.
+        // Elsewhere Logic is activated only when a read says it is not frontmost, at the first such
+        // read of a bounded wait for two stable reads. A selection write needs Logic in front, so
+        // when that cannot be acquired nothing is written.
+        if !FocusFreeRenderPath.isActive {
+            guard await acquireLogicFrontmost(processRuntime: processRuntime) else {
+                return .error(HonestContract.encodeStateC(
+                    error: .logicNotFrontmost,
+                    hint: "Logic could not be confirmed frontmost before selecting track \(index); nothing was "
+                        + "written and the invocation terminated after bounded acquisition.",
+                    extras: terminalNoHumanExtras(["requested": index, "frontmost_error": "logic_not_frontmost"])
+                ))
+            }
         }
         var writeAttempted = false
         // The reads that prepare the write may reuse the rail their first lookup found
@@ -3635,6 +3639,9 @@ extension AccessibilityChannel {
         )
     }
 
+    /// Reads of the rendered name after the AX rename's confirm, 100 ms apart.
+    static let renameReadbackPolls = 5
+
     static func defaultRenameTrack(
         params: [String: String],
         runtime: AXLogicProElements.Runtime = .production,
@@ -3661,8 +3668,20 @@ extension AccessibilityChannel {
             AXLogicProElements.trackName(at: index, runtime: runtime)
         }
 
+        /// The rename landed when Logic renders the new name: the name field's `AXDescription` or
+        /// the quoted name in the header's own description (`Track 4 “Name”` on Logic 13, where the
+        /// field's `AXValue` stays "0"). The field's `AXValue` is never evidence: it echoes what
+        /// was written whether or not Logic committed it.
         func verifiedResult(via: String) -> ChannelResult? {
-            guard let observed = observedTrackName(), observed.utf8.elementsEqual(truncatedName.utf8) else { return nil }
+            let observed: String
+            if let name = observedTrackName(), name.utf8.elementsEqual(truncatedName.utf8) {
+                observed = name
+            } else if AXLogicProElements.renderedTrackNames(at: index, runtime: runtime)
+                .contains(where: { $0.utf8.elementsEqual(truncatedName.utf8) }) {
+                observed = truncatedName
+            } else {
+                return nil
+            }
             return .success(HonestContract.encodeStateA(
                 extras: baseExtras.merging([
                     "observed": observed,
@@ -3728,9 +3747,13 @@ extension AccessibilityChannel {
             AXHelpers.performAction(field, kAXPressAction, runtime: runtime.ax)
             AXHelpers.setAttribute(field, kAXValueAttribute, truncatedName as CFTypeRef, runtime: runtime.ax)
             AXHelpers.performAction(field, kAXConfirmAction, runtime: runtime.ax)
-            usleep(50_000)
-            if let verified = verifiedResult(via: "ax_set_value") {
-                return verified
+            // A single read 50 ms after the confirm was all this took before; a rendered name that
+            // lags the confirm is read a few times before taking the menu route, which needs focus.
+            for _ in 0..<renameReadbackPolls {
+                usleep(100_000)
+                if let verified = verifiedResult(via: "ax_set_value") {
+                    return verified
+                }
             }
         }
 
