@@ -410,6 +410,7 @@ struct Logic13BrowserInstrumentTests {
         let list = builder.element(1302)
         let headers = [builder.element(1303), builder.element(1304)]
         builder.setAttribute(app, kAXMainWindowAttribute as String, window)
+        builder.setAttribute(app, kAXFocusedUIElementAttribute as String, list)
         builder.setChildren(window, [list])
         builder.setRole(list, kAXListRole as String)
         builder.setAttribute(list, kAXIdentifierAttribute as String, "Track Headers")
