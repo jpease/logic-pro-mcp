@@ -11,19 +11,20 @@ import Foundation
 ///
 /// - `single_slider`: the row's one supported control is an AXSlider and the
 ///   manifest reports `value_is_settable: true`.
-/// - `display_slider_pair`: the stock Controls composite measured on
-///   2026-09-02 (an AXGroup-wrapped AXSlider, a bare AXSlider and its
-///   AXValueIndicator in the label's cell). The manifest classifies it
-///   `refused_ambiguous_control_AXSlider,AXSlider` because it never chooses a
-///   control. This writer chooses by AX facts, never by traversal position:
-///   the only slider whose AXValue is settable or, when both are, the only
-///   slider that carries an AXValueDescription. Its read-back is the existing
-///   `ControlsViewParameterReader` `.numericDisplay` observation, which
-///   requires every raw value in the row to agree.
+/// - `numeric_scrubber`: the Logic 13.0 numeric cell
+///   (`ControlsViewParameterEnumerator.NumericScrubber`): a direct-child
+///   AXSlider beside an AXShowMenu AXGroup that holds a stepper AXSlider and
+///   whose AXValue is the display text. Measured live 2026-12-14: an AXValue
+///   write to the direct-child slider lands exactly; the same write to the
+///   stepper moves the value one step. The direct-child slider is written.
+///   State A needs it to read back the request rounded to its integer step,
+///   with the stepper agreeing; the group's text is the display.
+///
+/// Any other multi-slider row stays refused, as the manifest classifies it.
 ///
 /// `value` is the slider's raw AXValue (a number), never its display text; the
-/// display is returned beside it. State A needs the read-back within
-/// `tolerance` of the request: 1e-4 of the slider's AXMinValue..AXMaxValue span,
+/// display is returned beside it. A `single_slider` row reaches State A with
+/// the read-back within `tolerance` of the request: 1e-4 of the slider's AXMinValue..AXMaxValue span,
 /// or 1e-4 of max(1, |value|) when AX exposes no usable range. Audio Unit
 /// parameters are Float32, so a faithful write moves a value by about 1e-7 of
 /// its magnitude; 1e-4 admits that rounding while still exposing any coarser
@@ -40,12 +41,14 @@ enum ControlsViewHostParameterWriter {
 
     enum RowShape: String, Sendable {
         case singleSlider = "single_slider"
-        case displaySliderPair = "display_slider_pair"
+        case numericScrubber = "numeric_scrubber"
     }
 
     struct Sample: Equatable {
         let raw: Double
         let display: String?
+        /// A numeric scrubber's stepper AXValue; nil for a single slider.
+        var stepperRaw: Double? = nil
     }
 
     enum SampleResult: Equatable {
@@ -78,6 +81,19 @@ enum ControlsViewHostParameterWriter {
                 "tolerance": tolerance,
                 "tolerance_basis": toleranceBasis,
             ]
+        }
+
+        /// The raw value a faithful write of `requested` reads back as: a
+        /// numeric scrubber's slider moves in integer steps.
+        func expectedValue(for requested: Double) -> Double {
+            shape == .numericScrubber ? requested.rounded() : requested
+        }
+
+        func matches(_ observed: Sample, requested: Double) -> Bool {
+            let expected = expectedValue(for: requested)
+            guard abs(observed.raw - expected) <= tolerance else { return false }
+            guard shape == .numericScrubber else { return true }
+            return observed.stepperRaw == observed.raw
         }
     }
 
@@ -150,7 +166,6 @@ enum ControlsViewHostParameterWriter {
             "control_roles": row.controlRoles,
             "value_is_settable": row.valueIsSettable.map { $0 as Any } ?? NSNull(),
         ]
-        let shape: RowShape
         switch row.classification {
         case .parameter(.slider, _):
             guard row.valueIsSettable == true else {
@@ -161,9 +176,6 @@ enum ControlsViewHostParameterWriter {
                     extras: rowEvidence
                 ))
             }
-            shape = .singleSlider
-        case let .refusedAmbiguousControl(roles) where roles == ["AXSlider", "AXSlider"]:
-            shape = .displaySliderPair
         case let .parameter(role, _):
             return .failure(Refusal(
                 error: .unsupportedParamReadback,
@@ -180,57 +192,52 @@ enum ControlsViewHostParameterWriter {
             ))
         }
 
-        let controls: [AXUIElement]
-        switch ControlsViewBooleanParameterWriter.rowControls(label: label, in: window, runtime: runtime) {
-        case let .success(found): controls = found
-        case let .failure(failure):
-            return .failure(Refusal(
-                error: .paramControlNotFound,
-                reason: "row_controls_unresolved",
-                observation: failure.observation,
-                extras: rowEvidence
-            ))
-        }
-        guard let roles = roles(of: controls, runtime: runtime),
-              matchesShape(shape, roles: roles) else {
-            return .failure(Refusal(
-                error: .paramControlNotFound,
-                reason: "row_shape_changed",
-                observation: "the row's controls no longer have the \(shape.rawValue) shape the manifest observed",
-                extras: rowEvidence
-            ))
-        }
-        let sliders = zip(controls, roles).filter { $0.1 == (kAXSliderRole as String) }.map(\.0)
-        let settable = sliders.filter {
-            AXHelpers.isAttributeSettable($0, kAXValueAttribute as String, runtime: runtime) == true
-        }
+        // A two-control slider row is a parameter only as a numeric scrubber;
+        // its write target is the direct-child slider, never the stepper.
+        let shape: RowShape = row.controlRoles.count == 2 ? .numericScrubber : .singleSlider
         let control: AXUIElement
-        switch settable.count {
-        case 1:
-            control = settable[0]
-        case 0:
-            return .failure(Refusal(
-                error: .unsupportedParamReadback,
-                reason: "row_value_not_settable",
-                observation: "no AXSlider in the row reports a settable AXValue",
-                extras: rowEvidence
-            ))
-        default:
-            let described = settable.filter { slider in
-                guard case let .success(.some(text)) = AXHelpers.getAttributeResult(
-                    slider, kAXValueDescriptionAttribute as String, runtime: runtime
-                ) as Result<String?, AXHelpers.AXStatusError> else { return false }
-                return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            guard described.count == 1 else {
+        switch shape {
+        case .numericScrubber:
+            guard let scrubber = ControlsViewParameterEnumerator.numericScrubber(
+                rowLabel: label, in: window, runtime: runtime
+            ) else {
                 return .failure(Refusal(
                     error: .paramControlNotFound,
-                    reason: "write_control_ambiguous",
-                    observation: "\(settable.count) settable AXSliders share the row and \(described.count) carry a display; no slider is chosen by position",
+                    reason: "row_shape_changed",
+                    observation: "the row no longer has the numeric_scrubber shape the manifest observed",
                     extras: rowEvidence
                 ))
             }
-            control = described[0]
+            control = scrubber.slider
+        case .singleSlider:
+            let controls: [AXUIElement]
+            switch ControlsViewBooleanParameterWriter.rowControls(label: label, in: window, runtime: runtime) {
+            case let .success(found): controls = found
+            case let .failure(failure):
+                return .failure(Refusal(
+                    error: .paramControlNotFound,
+                    reason: "row_controls_unresolved",
+                    observation: failure.observation,
+                    extras: rowEvidence
+                ))
+            }
+            guard let roles = roles(of: controls, runtime: runtime), isSingleSlider(roles) else {
+                return .failure(Refusal(
+                    error: .paramControlNotFound,
+                    reason: "row_shape_changed",
+                    observation: "the row's controls no longer have the single_slider shape the manifest observed",
+                    extras: rowEvidence
+                ))
+            }
+            control = controls[0]
+        }
+        guard AXHelpers.isAttributeSettable(control, kAXValueAttribute as String, runtime: runtime) == true else {
+            return .failure(Refusal(
+                error: .unsupportedParamReadback,
+                reason: "row_value_not_settable",
+                observation: "the row's AXSlider does not report a settable AXValue",
+                extras: rowEvidence
+            ))
         }
 
         let before: Sample
@@ -248,8 +255,8 @@ enum ControlsViewHostParameterWriter {
 
         let minValue = number(control, kAXMinValueAttribute as String, runtime: runtime)
         let maxValue = number(control, kAXMaxValueAttribute as String, runtime: runtime)
-        let tolerance: Double
-        let basis: String
+        var tolerance: Double
+        var basis: String
         if let minValue, let maxValue, maxValue > minValue {
             guard requested >= minValue, requested <= maxValue else {
                 rowEvidence["slider_min_value"] = minValue
@@ -266,6 +273,10 @@ enum ControlsViewHostParameterWriter {
         } else {
             tolerance = toleranceFraction * max(1, abs(requested))
             basis = "1e-4 of max(1, |value|); the slider exposes no usable AXMinValue..AXMaxValue"
+        }
+        if shape == .numericScrubber {
+            tolerance = 0
+            basis = "exact after rounding the value to the slider's integer step, with the group's stepper slider agreeing"
         }
         return .success(Target(
             observedLabel: label,
@@ -319,7 +330,7 @@ enum ControlsViewHostParameterWriter {
             let current = sample(shape: target.shape, label: target.observedLabel, in: window, runtime: runtime)
             samples += 1
             last = current
-            if case let .read(observed) = current, abs(observed.raw - requested) <= target.tolerance {
+            if case let .read(observed) = current, target.matches(observed, requested: requested) {
                 // One matching sample can be a transient during re-render; the
                 // next one must match too before State A is claimed.
                 if previousSampleMatched { return finish(.matched, observed) }
@@ -349,14 +360,19 @@ enum ControlsViewHostParameterWriter {
         runtime: AXHelpers.Runtime
     ) -> SampleResult {
         switch shape {
-        case .displaySliderPair:
-            switch ControlsViewParameterReader.observe(kind: .numericDisplay, label: label, in: window, runtime: runtime) {
-            case let .read(raw, display):
-                guard let value = raw as? Double, value.isFinite else { return .unavailable("malformed") }
-                return .read(Sample(raw: value, display: display))
-            case let .unavailable(status):
-                return .unavailable(status)
+        case .numericScrubber:
+            guard let scrubber = ControlsViewParameterEnumerator.numericScrubber(
+                rowLabel: label, in: window, runtime: runtime
+            ) else { return .unavailable("control_shape_unconfirmed") }
+            guard let raw = number(scrubber.slider, kAXValueAttribute as String, runtime: runtime),
+                  let stepper = number(scrubber.stepper, kAXValueAttribute as String, runtime: runtime) else {
+                return .unavailable("absent")
             }
+            return .read(Sample(
+                raw: raw,
+                display: ControlsViewParameterEnumerator.scrubberDisplay(of: scrubber, runtime: runtime),
+                stepperRaw: stepper
+            ))
         case .singleSlider:
             let controls: [AXUIElement]
             switch ControlsViewBooleanParameterWriter.rowControls(label: label, in: window, runtime: runtime) {
@@ -364,7 +380,7 @@ enum ControlsViewHostParameterWriter {
             case let .failure(failure): return .unavailable(failure.rawValue)
             }
             guard let roles = roles(of: controls, runtime: runtime) else { return .unavailable("unreadable") }
-            guard matchesShape(.singleSlider, roles: roles) else { return .unavailable("control_shape_unconfirmed") }
+            guard isSingleSlider(roles) else { return .unavailable("control_shape_unconfirmed") }
             guard let raw = number(controls[0], kAXValueAttribute as String, runtime: runtime) else {
                 return .unavailable("absent")
             }
@@ -386,15 +402,8 @@ enum ControlsViewHostParameterWriter {
 
     // MARK: - AX reads
 
-    private static func matchesShape(_ shape: RowShape, roles: [String]) -> Bool {
-        let sliders = roles.filter { $0 == (kAXSliderRole as String) }.count
-        switch shape {
-        case .singleSlider:
-            return roles.count == 1 && sliders == 1
-        case .displaySliderPair:
-            return roles.count == 3 && sliders == 2
-                && roles.filter { $0 == (kAXValueIndicatorRole as String) }.count == 1
-        }
+    private static func isSingleSlider(_ roles: [String]) -> Bool {
+        roles == [kAXSliderRole as String]
     }
 
     private static func roles(of controls: [AXUIElement], runtime: AXHelpers.Runtime) -> [String]? {

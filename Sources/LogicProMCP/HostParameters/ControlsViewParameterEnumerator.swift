@@ -108,7 +108,101 @@ enum ControlsViewParameterEnumerator {
         let observedRawValue: ObservedRawValue?
         let valueDescription: String?
         let valueIsSettable: Bool?
+        /// The observed control's AXMinValue/AXMaxValue when it is a slider.
+        let sliderMinValue: Double?
+        let sliderMaxValue: Double?
         let classification: RowClassification
+    }
+
+    /// The numeric Controls-view cell measured live in Logic 13.0 (2026-12-14):
+    ///
+    ///     AXCell
+    ///       AXStaticText                        row label
+    ///       AXGroup  [AXShowMenu]  AXValue = display text
+    ///         AXSlider                          stepper: a write moves it one step
+    ///       AXSlider                            the parameter: a write lands exactly
+    ///         AXValueIndicator
+    ///
+    /// Recognised by roles, nesting and actions only; AXDescription text is
+    /// localised and never consulted.
+    struct NumericScrubber {
+        /// The cell's direct-child AXSlider: the value, range and write target.
+        let slider: AXUIElement
+        /// The AXSlider inside the group; it must agree with `slider`.
+        let stepper: AXUIElement
+        /// The AXShowMenu group whose AXValue is the display text.
+        let group: AXUIElement
+    }
+
+    /// The cell's numeric scrubber, or nil for any other shape (including an
+    /// unreadable one): exactly one direct-child AXSlider and exactly one
+    /// direct-child AXGroup advertising AXShowMenu, which holds exactly one
+    /// AXSlider among its children.
+    static func numericScrubber(
+        in cell: AXUIElement,
+        runtime: AXHelpers.Runtime
+    ) -> NumericScrubber? {
+        guard let children = directChildren(of: cell, runtime: runtime) else { return nil }
+        var sliders: [AXUIElement] = []
+        var groups: [(group: AXUIElement, stepper: AXUIElement)] = []
+        for child in children {
+            guard let childRole = role(of: child, runtime: runtime) else { return nil }
+            if childRole == (kAXSliderRole as String) {
+                sliders.append(child)
+                continue
+            }
+            guard childRole == (kAXGroupRole as String) else { continue }
+            guard case let .success(actions) = AXHelpers.getActionNamesResult(child, runtime: runtime) else {
+                return nil
+            }
+            guard actions.contains(kAXShowMenuAction as String) else { continue }
+            guard let inner = directChildren(of: child, runtime: runtime) else { return nil }
+            var innerSliders: [AXUIElement] = []
+            for element in inner {
+                guard let innerRole = role(of: element, runtime: runtime) else { return nil }
+                if innerRole == (kAXSliderRole as String) { innerSliders.append(element) }
+            }
+            guard let stepper = innerSliders.only else { return nil }
+            groups.append((child, stepper))
+        }
+        guard let slider = sliders.only, let group = groups.only else { return nil }
+        return NumericScrubber(slider: slider, stepper: group.stepper, group: group.group)
+    }
+
+    /// Re-locate the numeric scrubber of the row labelled `rowLabel` (compared
+    /// without a trailing colon, case-insensitively) in `editorWindow`. Nil
+    /// unless exactly one cell carries that label and its shape is a scrubber.
+    static func numericScrubber(
+        rowLabel: String,
+        in editorWindow: AXUIElement,
+        runtime: AXHelpers.Runtime
+    ) -> NumericScrubber? {
+        let wanted = colonStrippedParameterName(rowLabel).lowercased()
+        guard let table = controlsTable(in: editorWindow, runtime: runtime),
+              let tableRows = Self.rows(in: table, runtime: runtime) else { return nil }
+        var matches: [AXUIElement] = []
+        for row in tableRows {
+            guard let cells = rowCells(in: row, runtime: runtime) else { return nil }
+            for cell in cells {
+                guard let contents = cellContents(in: cell, runtime: runtime) else { return nil }
+                if contents.labels.contains(where: { colonStrippedParameterName($0).lowercased() == wanted }) {
+                    matches.append(cell)
+                }
+            }
+        }
+        guard let cell = matches.only else { return nil }
+        return numericScrubber(in: cell, runtime: runtime)
+    }
+
+    /// The group's AXValue display text, trimmed; nil when absent or empty.
+    static func scrubberDisplay(
+        of scrubber: NumericScrubber,
+        runtime: AXHelpers.Runtime
+    ) -> String? {
+        guard case let .success(.some(raw)) = AXHelpers.getAttributeResult(
+            scrubber.group, kAXValueAttribute as String, runtime: runtime
+        ) as Swift.Result<AnyObject?, AXHelpers.AXStatusError> else { return nil }
+        return trimmed(raw as? String)
     }
 
     struct Result: Equatable, Sendable {
@@ -191,7 +285,8 @@ enum ControlsViewParameterEnumerator {
                 classification = .refusedAmbiguousLabel
             } else if let candidate = rowRead.pairedCandidates.only {
                 label = candidate.label
-                if rowRead.controls.count == 1 {
+                if rowRead.controls.count == 1
+                    || (candidate.isNumericScrubber && rowRead.controls.count == 2) {
                     parameterControl = candidate.control
                     classification = classify(
                         for: candidate.label,
@@ -222,6 +317,8 @@ enum ControlsViewParameterEnumerator {
                 observedRawValue: controlForObservation?.observedRawValue,
                 valueDescription: controlForObservation?.valueDescription,
                 valueIsSettable: controlForObservation?.valueIsSettable,
+                sliderMinValue: controlForObservation?.minValue,
+                sliderMaxValue: controlForObservation?.maxValue,
                 classification: classification
             ))
             rowSignatures.append(RowSignature(
@@ -438,7 +535,28 @@ enum ControlsViewParameterEnumerator {
                 controls: cellControls.map(\.element)
             ))
             if let label = cellLabels.only, let control = cellControls.only {
-                pairedCandidates.append(PairedCandidate(label: label, control: control))
+                pairedCandidates.append(PairedCandidate(label: label, control: control, isNumericScrubber: false))
+            } else if let label = cellLabels.only, cellControls.count == 2,
+                      let scrubber = numericScrubber(in: cell, runtime: runtime),
+                      let slider = cellControls.first(where: { CFEqual($0.element, scrubber.slider) }),
+                      cellControls.contains(where: { CFEqual($0.element, scrubber.stepper) }) {
+                // The value is the direct-child slider; the display is the
+                // group's text, not either slider's AXValueDescription.
+                let display = scrubberDisplay(of: scrubber, runtime: runtime)
+                pairedCandidates.append(PairedCandidate(
+                    label: label,
+                    control: ControlObservation(
+                        element: slider.element,
+                        role: slider.role,
+                        valueIsReadable: slider.observedRawValue != nil || display != nil,
+                        observedRawValue: slider.observedRawValue,
+                        valueDescription: display,
+                        valueIsSettable: slider.valueIsSettable,
+                        minValue: slider.minValue,
+                        maxValue: slider.maxValue
+                    ),
+                    isNumericScrubber: true
+                ))
             }
         }
         return RowRead(
@@ -583,6 +701,7 @@ enum ControlsViewParameterEnumerator {
                 on: descendant.element,
                 runtime: runtime
             )
+            let isSlider = role == .slider
             return ControlObservation(
                 element: descendant.element,
                 role: role,
@@ -593,7 +712,13 @@ enum ControlsViewParameterEnumerator {
                     descendant.element,
                     kAXValueAttribute as String,
                     runtime: runtime
-                )
+                ),
+                minValue: isSlider
+                    ? number(on: descendant.element, kAXMinValueAttribute as String, runtime: runtime)
+                    : nil,
+                maxValue: isSlider
+                    ? number(on: descendant.element, kAXMaxValueAttribute as String, runtime: runtime)
+                    : nil
             )
         }
     }
@@ -612,6 +737,33 @@ enum ControlsViewParameterEnumerator {
             return observedRawValue(raw)
         case .success(.none), .failure:
             return nil
+        }
+    }
+
+    private static func number(
+        on element: AXUIElement,
+        _ attribute: String,
+        runtime: AXHelpers.Runtime
+    ) -> Double? {
+        guard case let .success(.some(raw)) = AXHelpers.getAttributeResult(
+            element, attribute, runtime: runtime
+        ) as Swift.Result<AnyObject?, AXHelpers.AXStatusError>,
+              let value = raw as? NSNumber,
+              CFGetTypeID(value) != CFBooleanGetTypeID(),
+              value.doubleValue.isFinite else { return nil }
+        return value.doubleValue
+    }
+
+    /// Direct AXChildren; a definitive absence is an empty list, any other
+    /// failure is nil.
+    private static func directChildren(
+        of element: AXUIElement,
+        runtime: AXHelpers.Runtime
+    ) -> [AXUIElement]? {
+        switch AXHelpers.childrenResult(element, runtime: runtime) {
+        case let .success(children): return children
+        case let .failure(error) where error.isDefinitiveAbsence: return []
+        case .failure: return nil
         }
     }
 
@@ -913,11 +1065,16 @@ enum ControlsViewParameterEnumerator {
         let observedRawValue: ObservedRawValue?
         let valueDescription: String?
         let valueIsSettable: Bool?
+        let minValue: Double?
+        let maxValue: Double?
     }
 
     private struct PairedCandidate {
         let label: String
         let control: ControlObservation
+        /// The control is a numeric scrubber's direct-child slider; its stepper
+        /// is the cell's other control.
+        let isNumericScrubber: Bool
     }
 
     private struct RowRead {

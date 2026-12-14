@@ -808,6 +808,105 @@ struct ControlsViewParameterEnumeratorTests {
         let refusedAmbiguousIdentity = result == nil
         #expect(refusedAmbiguousIdentity)
     }
+
+    // Logic 13.0 numeric row, measured live 2026-12-14 (Frequency Selective Pan).
+
+    @Test func measuredNumericScrubberIsAParameterReadThroughItsDirectChildSlider() throws {
+        let fixture = makeScrubberFixture(.measured)
+        let result = try #require(ControlsViewParameterEnumerator.enumerate(
+            in: fixture.window, buildFingerprint: "Logic-13.0", runtime: fixture.runtime
+        ))
+        let row = result.rowObservations[1]
+
+        #expect(row.classification == .parameter(controlRole: .slider, valueIsReadable: true))
+        #expect(row.controlRoles == ["AXSlider", "AXSlider"])
+        #expect(row.observedRawValue == .number(5000))
+        #expect(row.valueDescription == "0.0000000")
+        #expect(row.sliderMinValue == 0)
+        #expect(row.sliderMaxValue == 10000)
+        #expect(result.manifest.parameters.map(\.name) == ["Bypass", "Low Pan"])
+        let scrubber = try #require(ControlsViewParameterEnumerator.numericScrubber(
+            rowLabel: "Low Pan", in: fixture.window, runtime: fixture.runtime
+        ))
+        #expect(CFEqual(scrubber.slider, fixture.builder.element(scrubberDirectSliderID)))
+        #expect(CFEqual(scrubber.stepper, fixture.builder.element(scrubberStepperID)))
+    }
+
+    @Test func checkboxRowBesideTheScrubberStaysACheckboxParameter() throws {
+        let fixture = makeScrubberFixture(.measured)
+        let result = try #require(ControlsViewParameterEnumerator.enumerate(
+            in: fixture.window, buildFingerprint: "Logic-13.0", runtime: fixture.runtime
+        ))
+
+        #expect(result.rowObservations[0].classification == .parameter(controlRole: .checkBox, valueIsReadable: true))
+        #expect(result.rowObservations[0].sliderMinValue == nil)
+    }
+
+    @Test(arguments: [ScrubberShape.twoDirectSliders, .showMenuGroupWithoutSlider])
+    func otherTwoSliderCellsStayRefusedAsAmbiguous(_ shape: ScrubberShape) throws {
+        let fixture = makeScrubberFixture(shape)
+        let result = try #require(ControlsViewParameterEnumerator.enumerate(
+            in: fixture.window, buildFingerprint: "Logic-13.0", runtime: fixture.runtime
+        ))
+
+        #expect(result.rowObservations[1].classification == .refusedAmbiguousControl(roles: ["AXSlider", "AXSlider"]))
+        #expect(result.manifest.parameters.map(\.name) == ["Bypass"])
+        #expect(ControlsViewParameterEnumerator.numericScrubber(
+            rowLabel: "Low Pan", in: fixture.window, runtime: fixture.runtime
+        ) == nil)
+    }
+}
+
+enum ScrubberShape: Sendable {
+    /// Label, AXShowMenu group holding one stepper slider, direct-child slider.
+    case measured
+    /// Label and two direct-child sliders.
+    case twoDirectSliders
+    /// An AXShowMenu group with no slider, a direct-child slider, and a second
+    /// slider inside a plain group.
+    case showMenuGroupWithoutSlider
+}
+
+private let scrubberDirectSliderID = 90_122
+private let scrubberStepperID = 90_131
+
+/// Row 0 "Bypass:" checkbox; row 1 "Low Pan:" rebuilt into `shape`.
+private func makeScrubberFixture(_ shape: ScrubberShape) -> ControlsFixture {
+    let fixture = makeControlsFixture(rows: [
+        RowFixture(label: "Bypass:", controlRole: .checkBox, value: "0", valueDescription: nil, valueSettable: true),
+        RowFixture(label: "Low Pan:", controlRole: .slider, value: nil, valueDescription: nil, valueSettable: true),
+    ])
+    let b = fixture.builder
+    let cell = b.element(90_124)
+    let label = b.element(90_121)
+    let slider = b.element(scrubberDirectSliderID)
+    let group = b.element(90_130)
+    let second = b.element(scrubberStepperID)
+    b.setRole(group, kAXGroupRole as String)
+    b.setRole(second, kAXSliderRole as String)
+    for element in [slider, second] {
+        b.setAttribute(element, kAXValueAttribute as String, 5000.0)
+        b.setAttribute(element, kAXMinValueAttribute as String, 0.0)
+        b.setAttribute(element, kAXMaxValueAttribute as String, 10000.0)
+        b.setAttributeSettable(element, kAXValueAttribute as String, true)
+    }
+    b.setAttribute(group, kAXValueAttribute as String, "0.0000000")
+    b.setActionNames(group, [kAXShowMenuAction as String])
+    switch shape {
+    case .measured:
+        b.setChildren(group, [second])
+        b.setChildren(cell, [label, group, slider])
+    case .twoDirectSliders:
+        b.setChildren(group, [])
+        b.setChildren(cell, [label, second, slider])
+    case .showMenuGroupWithoutSlider:
+        let plainGroup = b.element(90_132)
+        b.setRole(plainGroup, kAXGroupRole as String)
+        b.setChildren(group, [])
+        b.setChildren(plainGroup, [second])
+        b.setChildren(cell, [label, group, slider, plainGroup])
+    }
+    return fixture
 }
 
 private struct ControlsFixture {

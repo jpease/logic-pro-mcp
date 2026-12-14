@@ -3073,6 +3073,8 @@ extension AccessibilityChannel {
                 "observed_raw_value": row.observedRawValue?.jsonValue ?? NSNull(),
                 "value_description": row.valueDescription ?? NSNull(),
                 "value_is_settable": row.valueIsSettable.map { $0 as Any } ?? NSNull(),
+                "slider_min_value": row.sliderMinValue ?? NSNull(),
+                "slider_max_value": row.sliderMaxValue ?? NSNull(),
                 "classification": classification,
             ]
         }
@@ -4153,7 +4155,7 @@ extension AccessibilityChannel {
             case .matched:
                 return .success(verifiedParameterEnvelope(extras: extras))
             case .mismatched:
-                extras["what_was_observed"] = "the row read back \(outcome.observed?.raw ?? .nan), not \(requested) within \(bound.tolerance)"
+                extras["what_was_observed"] = "the row read back \(outcome.observed?.raw ?? .nan), not \(bound.expectedValue(for: requested)) within \(bound.tolerance)"
                 appendPluginViewRestoration(to: &extras)
                 appendOwnedEditorCleanup(to: &extras)
                 return .success(HonestContract.encodeV2StateB(reason: .readbackMismatch, extras: extras))

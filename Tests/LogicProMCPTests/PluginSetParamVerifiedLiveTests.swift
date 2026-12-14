@@ -7572,49 +7572,105 @@ private func hostRowWrites(_ fixture: LiveFixture, control id: Int = hostRowCont
     #expect(fixture.pluginCloseControlPressCount.value == 0)
 }
 
-@Test func testIssue2152HostParameterWritesTheSettableSliderOfTheMeasuredDisplayPair() async throws {
+/// The stepper slider inside the measured numeric scrubber's AXShowMenu group.
+private let hostRowStepperID = 101_002
+
+/// The Logic 13.0 numeric row measured live on 2026-12-14 (Frequency Selective
+/// Pan, "Low Pan"): the label, an AXShowMenu AXGroup whose AXValue is the
+/// display and which holds a stepper AXSlider, and the direct-child AXSlider
+/// (0...10000, with its AXValueIndicator). Live, an AXValue write to the
+/// direct-child slider landed exactly, while the same write to the stepper
+/// moved the value only one step. The fake's value follows the direct-child
+/// slider alone, so a stepper write cannot reach State A. `stepperLags` makes
+/// the stepper keep its first value, so the two sliders disagree after a write.
+private func hostScrubberFixture(stepperLags: Bool = false) -> (LiveFixture, AXLogicProElements.Runtime) {
     let fixture = hostRowFixture()
     let b = fixture.builder
     let cell = b.element(100_905)
     let label = b.element(100_907)
+    let slider = b.element(hostRowControlID)
     let group = b.element(101_001)
-    let displaySlider = b.element(101_002)
-    let rawSlider = b.element(101_003)
+    let stepper = b.element(hostRowStepperID)
     let indicator = b.element(101_004)
     b.setRole(group, kAXGroupRole as String)
-    b.setRole(displaySlider, kAXSliderRole as String)
-    b.setRole(rawSlider, kAXSliderRole as String)
+    b.setActionNames(group, [kAXShowMenuAction as String])
+    b.setRole(stepper, kAXSliderRole as String)
     b.setRole(indicator, kAXValueIndicatorRole as String)
-    for element in [displaySlider, rawSlider, indicator] {
-        b.setAttribute(element, kAXValueAttribute as String, 0.0)
+    for element in [slider, stepper] {
+        b.setAttribute(element, kAXValueAttribute as String, 5000.0)
+        b.setAttribute(element, kAXMinValueAttribute as String, 0.0)
+        b.setAttribute(element, kAXMaxValueAttribute as String, 10000.0)
+        b.setAttributeSettable(element, kAXValueAttribute as String, true)
     }
-    b.setAttribute(rawSlider, kAXMinValueAttribute as String, 0.0)
-    b.setAttribute(rawSlider, kAXMaxValueAttribute as String, 1.0)
-    b.setAttributeSettable(rawSlider, kAXValueAttribute as String, true)
-    b.setChildren(group, [displaySlider])
-    b.setChildren(rawSlider, [indicator])
-    b.setChildren(cell, [label, group, rawSlider])
-    // Every control in the composite reports the raw slider's value; only the
-    // group-wrapped slider carries the display.
+    b.setChildren(group, [stepper])
+    b.setChildren(slider, [indicator])
+    b.setChildren(cell, [label, group, slider])
     let runtime = parameterReadRuntime(fixture, attributeRead: { element, attribute in
-        guard [displaySlider, rawSlider, indicator].contains(where: { CFEqual($0, element) }) else { return nil }
-        let current = (b.attributeValue(rawSlider, kAXValueAttribute as String) as? NSNumber)?.doubleValue ?? 0
-        if attribute == (kAXValueAttribute as String) { return .success(NSNumber(value: current)) }
-        if attribute == (kAXValueDescriptionAttribute as String), CFEqual(element, displaySlider) {
-            return .success(String(format: "%.7f", current) as NSString)
+        guard attribute == (kAXValueAttribute as String) else { return nil }
+        let current = (b.attributeValue(slider, kAXValueAttribute as String) as? NSNumber)?.doubleValue ?? 0
+        if CFEqual(element, slider) {
+            return .success(NSNumber(value: current))
+        }
+        if CFEqual(element, stepper) {
+            return .success(NSNumber(value: stepperLags ? 5000 : current))
+        }
+        if CFEqual(element, group) {
+            return .success(String(format: "%.7f", (current - 5000) / 5000) as NSString)
         }
         return nil
     })
-    let result = await AccessibilityChannel.defaultSetHostParameter(params: hostRowParams(), runtime: runtime)
+    return (fixture, runtime)
+}
+
+@Test func testIssue2152ManifestReadsTheMeasuredScrubberThroughItsDirectChildSlider() async throws {
+    let (_, runtime) = hostScrubberFixture()
+    let result = await AccessibilityChannel.defaultGetHostParameterManifest(params: [
+        "track": "0", "insert": "6", "plugin": "Frequency Selective Pan",
+        "expected_build_fingerprint": "fsp-build-unverified",
+        "project_expected_path": expectedPath, "expected_track_name": trackName,
+        "expected_slot_read_status": "ok", "expected_plugin_identity": "Frequency Selective Pan",
+    ], runtime: runtime)
     let object = try #require(sharedJSONObject(result.message))
 
-    #expect(object["state"] as? String == "A", "pair: \(object)")
-    #expect(object["row_shape"] as? String == "display_slider_pair")
-    #expect(object["row_classification"] as? String == "refused_ambiguous_control_AXSlider,AXSlider")
-    #expect(object["observed_raw_value"] as? Double == 0.55)
-    #expect(object["value_description"] as? String == "0.5500000")
-    #expect(hostRowWrites(fixture, control: 101_003) == 1)
-    #expect(hostRowWrites(fixture, control: 101_002) == 0)
+    #expect(object["state"] as? String == "A", "scrubber manifest: \(object)")
+    let rows = try #require(object["row_observations"] as? [[String: Any]])
+    let row = try #require(rows.first { $0["observed_label"] as? String == "Low Pan" })
+    #expect(row["classification"] as? String == "parameter_readable_AXSlider")
+    #expect(row["observed_raw_value"] as? Double == 5000)
+    #expect(row["value_description"] as? String == "0.0000000")
+    #expect(row["slider_min_value"] as? Double == 0)
+    #expect(row["slider_max_value"] as? Double == 10000)
+}
+
+@Test func testIssue2152HostParameterWritesTheScrubbersDirectChildSliderNotItsStepper() async throws {
+    let (fixture, runtime) = hostScrubberFixture()
+    let result = await AccessibilityChannel.defaultSetHostParameter(
+        params: hostRowParams(["value": "2500"]), runtime: runtime
+    )
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "A", "scrubber: \(object)")
+    #expect(object["row_shape"] as? String == "numeric_scrubber")
+    #expect(object["row_classification"] as? String == "parameter_readable_AXSlider")
+    #expect(object["before_raw_value"] as? Double == 5000)
+    #expect(object["observed_raw_value"] as? Double == 2500)
+    #expect(object["value_description"] as? String == "-0.5000000")
+    #expect(hostRowWrites(fixture) == 1)
+    #expect(hostRowWrites(fixture, control: hostRowStepperID) == 0)
+}
+
+@Test func testIssue2152HostParameterScrubberWhoseStepperDisagreesIsStateB() async throws {
+    let (fixture, runtime) = hostScrubberFixture(stepperLags: true)
+    let result = await AccessibilityChannel.defaultSetHostParameter(
+        params: hostRowParams(["value": "2500"]), runtime: runtime
+    )
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "B", "lagging stepper: \(object)")
+    #expect(object["reason"] as? String == "readback_mismatch")
+    #expect(object["observed_raw_value"] as? Double == 2500)
+    #expect(hostRowWrites(fixture) == 1)
+    #expect(hostRowWrites(fixture, control: hostRowStepperID) == 0)
 }
 
 @Test func testIssue2152HostParameterRefusesACatalogPluginBeforeAnyUI() async throws {
