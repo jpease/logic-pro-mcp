@@ -145,6 +145,29 @@ struct InsertAudioUnitByMenuPathTests {
         #expect(unnamed.box.rolledBack)
     }
 
+    @Test("a slot label cut to the slot width matches an Audio Unit, a stock spec still needs the whole name",
+          arguments: ["Frequency S", "Frequency", "Frequency Sel…"])
+    func truncatedSlotLabelMatchesAudioUnit(label: String) async {
+        let r = await insert(Chain([nil]), params: ["menu_path": Self.encoded(Self.auPath)], after: [label])
+        #expect(r.json["state"] as? String == "A")
+        #expect(r.json["observed_plugin_name"] as? String == label)
+        #expect(!r.box.rolledBack)
+
+        let stock = AccessibilityChannel.PluginInsertSpec(
+            canonicalName: "Channel EQ", aliases: ["Channel EQ"], menuPaths: []
+        )
+        #expect(!stock.matches("Channel"))
+    }
+
+    @Test("a cut label shorter than the minimum, or not a leading part of the name, does not match")
+    func shortOrForeignLabelDoesNotMatch() async {
+        for label in ["Fre", "Selective"] {
+            let r = await insert(Chain([nil]), params: ["menu_path": Self.encoded(Self.auPath)], after: [label])
+            #expect(r.json["state"] as? String == "B", "\(label)")
+            #expect(r.json["reason"] as? String == "readback_mismatch", "\(label)")
+        }
+    }
+
     @Test("a path that does not start at Audio Units is refused before anything is pressed",
           arguments: [
               ["Utility", "Gain"] + ["x"],

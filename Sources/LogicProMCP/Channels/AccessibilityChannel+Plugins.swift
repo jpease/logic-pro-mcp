@@ -151,7 +151,8 @@ extension AccessibilityChannel {
         return .success(PluginInsertSpec(
             canonicalName: normalizedLeaf,
             aliases: aliases,
-            menuPaths: insertPaths([menuPath])
+            menuPaths: insertPaths([menuPath]),
+            acceptsTruncatedLabel: true
         ))
     }
 

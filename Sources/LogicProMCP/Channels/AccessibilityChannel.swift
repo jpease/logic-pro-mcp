@@ -30,10 +30,23 @@ actor AccessibilityChannel: Channel {
         let canonicalName: String
         let aliases: [String]
         let menuPaths: [[String]]
+        /// Logic 13.0 (7801) cuts a long Audio Unit name to the slot width, and the cut moves
+        /// while the strip redraws ("Frequency S", then "Frequency"). When true, a label that is a
+        /// leading part of an alias, of at least `minimumTruncatedLabelLength` characters, matches.
+        var acceptsTruncatedLabel = false
+
+        static let minimumTruncatedLabelLength = 4
 
         func matches(_ observed: String) -> Bool {
-            let normalizedObserved = Self.normalize(observed)
-            return aliases.map(Self.normalize).contains(normalizedObserved)
+            var normalizedObserved = Self.normalize(observed)
+            let normalizedAliases = aliases.map(Self.normalize)
+            if normalizedAliases.contains(normalizedObserved) { return true }
+            guard acceptsTruncatedLabel else { return false }
+            if normalizedObserved.hasSuffix("…") {
+                normalizedObserved = Self.normalize(String(normalizedObserved.dropLast()))
+            }
+            guard normalizedObserved.count >= Self.minimumTruncatedLabelLength else { return false }
+            return normalizedAliases.contains { $0.hasPrefix(normalizedObserved) }
         }
 
         private static func normalize(_ value: String) -> String {
