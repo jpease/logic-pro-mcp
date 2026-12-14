@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ## [Unreleased]
 
 - `logic_plugins.set_host_parameter` writes one Controls-view slider row of a plug-in that has no catalog id, such as a third-party Audio Unit, by its row label, and reads the same row back (`target_ref` from `get_inventory`, `row_label` from `get_host_parameter_manifest`, raw numeric `value`, `confirmed: true`). It does not select the track. State A needs the read-back within 1e-4 of the slider's range; otherwise State B with the observed value. Catalog plug-ins, absent rows and rows that are not settable numeric sliders are refused before any write. Unit-tested against a fake AX tree only; no live Logic run.
+- `get_host_parameter_manifest` and `set_host_parameter` now bind a plug-in with no catalog id whose slot label Logic 13.0 cuts to the slot width. Measured live: the slot read "Frequency" and the editor header "Frequency Selective Pan", and the manifest refused with `plugin_window_plugin_mismatch`. A header that starts with the stored slot label now names the plug-in, and two slot labels where one is a leading part of the other (at least 4 characters) are the same plug-in, as `insert_plugin` already accepts. Catalog plug-ins keep exact matching. A shared leading part cannot separate two plug-ins ("Frequency S" matches "Frequency Selective Pan" and "Frequency Shifter"); the track title and slot element still bind the target.
 
 ---
 

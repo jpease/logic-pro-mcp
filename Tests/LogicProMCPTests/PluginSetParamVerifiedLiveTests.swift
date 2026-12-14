@@ -7442,12 +7442,14 @@ private func hostRowFixture(
     pluginSlotName: String = "Frequency Selective Pan",
     settable: Bool = true,
     pluginWindowPresent: Bool = true,
-    openWindowOnSlotPress: Bool = false
+    openWindowOnSlotPress: Bool = false,
+    pluginWindowStaticTextValues: [String]? = nil
 ) -> LiveFixture {
     let fixture = LiveFixture(
         pluginSlotName: pluginSlotName,
         pluginWindowPresent: pluginWindowPresent,
         openWindowOnSlotPress: openWindowOnSlotPress,
+        pluginWindowStaticTextValues: pluginWindowStaticTextValues,
         controlsViewRowLabel: "Low Pan",
         controlsViewControlRole: kAXSliderRole as String,
         controlsViewInitiallySelected: true,
@@ -7664,4 +7666,63 @@ func testIssue2152HostParameterRefusesAnAbsentOrUnsettableRowWithoutWriting(
         #expect(!(try #require(object["write_attempted"] as? Bool)))
     }
     #expect(fixture.axActions.value.isEmpty)
+}
+
+// Logic 13.0 (7801), measured 2026-12-14 with Frequency Selective Pan inserted:
+// the slot (and so get_inventory's identity) read "Frequency" while the editor
+// header read "Frequency Selective Pan", and the exact header match refused the
+// manifest with plugin_window_plugin_mismatch. (The live header's other text,
+// "Audio 1", was the track name; the fixture's track name stands in for it.)
+@Test func testIssue2152ManifestBindsAnEditorWhoseHeaderStartsWithTheCutSlotLabel() async throws {
+    let fixture = hostRowFixture(
+        pluginSlotName: "Frequency",
+        pluginWindowStaticTextValues: ["보기:", "Frequency Selective Pan", trackName]
+    )
+    let result = await AccessibilityChannel.defaultGetHostParameterManifest(params: [
+        "track": "0", "insert": "6", "plugin": "Frequency",
+        "expected_build_fingerprint": "fsp-build-unverified",
+        "project_expected_path": expectedPath, "expected_track_name": trackName,
+        "expected_slot_read_status": "ok", "expected_plugin_identity": "Frequency",
+    ], runtime: hostRowRuntime(fixture))
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "A", "cut slot label: \(object)")
+    #expect(object["plugin_name"] as? String == "Frequency Selective Pan")
+    let rows = try #require(object["row_observations"] as? [[String: Any]])
+    #expect(rows.contains { $0["observed_label"] as? String == "Low Pan" })
+}
+
+/// The cut moves while the strip redraws: a reference bound to "Frequency S"
+/// still names the slot that now reads "Frequency".
+@Test func testIssue2152HostParameterWriteFollowsASlotLabelWhoseCutMoved() async throws {
+    let fixture = hostRowFixture(
+        pluginSlotName: "Frequency",
+        pluginWindowStaticTextValues: ["보기:", "Frequency Selective Pan", trackName]
+    )
+    let result = await AccessibilityChannel.defaultSetHostParameter(
+        params: hostRowParams(plugin: "Frequency S"), runtime: hostRowRuntime(fixture)
+    )
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "A", "moved cut: \(object)")
+    #expect(object["observed_raw_value"] as? Double == 0.55)
+    #expect(hostRowWrites(fixture) == 1)
+}
+
+/// The header must START with the stored identity: "Frequency" does not name
+/// an editor headed "Freq Shifter", and nothing is written.
+@Test func testIssue2152HostParameterRefusesAHeaderThatDoesNotStartWithTheSlotLabel() async throws {
+    let fixture = hostRowFixture(
+        pluginSlotName: "Frequency",
+        pluginWindowStaticTextValues: ["보기:", "Freq Shifter", trackName]
+    )
+    let result = await AccessibilityChannel.defaultSetHostParameter(
+        params: hostRowParams(plugin: "Frequency"), runtime: hostRowRuntime(fixture)
+    )
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "C")
+    #expect(object["error"] as? String == "plugin_window_plugin_mismatch")
+    #expect(!(try #require(object["write_attempted"] as? Bool)))
+    #expect(hostRowWrites(fixture) == 0)
 }

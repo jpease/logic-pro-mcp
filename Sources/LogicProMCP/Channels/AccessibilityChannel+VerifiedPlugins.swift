@@ -3313,7 +3313,7 @@ extension AccessibilityChannel {
             return refusal
         }
         let observedPluginMatches = matchesTargetBoundObservedPluginName
-            ? observedPluginName?.trimmingCharacters(in: .whitespacesAndNewlines) == pluginID
+            ? observedPluginName.map { ObservedPluginLabel.sameSlotPlugin($0, pluginID) } ?? false
             : observedPluginID == pluginID
         guard observedPluginMatches else {
             return .error(HonestContract.encodeV2StateC(
@@ -3342,7 +3342,7 @@ extension AccessibilityChannel {
                 return nil
             }
             let matches = matchesTargetBoundObservedPluginName
-                ? name.trimmingCharacters(in: .whitespacesAndNewlines) == pluginID
+                ? ObservedPluginLabel.sameSlotPlugin(name, pluginID)
                 : VerifiedPluginCatalog.pluginID(forObservedName: name) == pluginID
             guard matches else { return nil }
             return slot.index
@@ -5297,10 +5297,12 @@ extension AccessibilityChannel {
         guard let expectedStatus = params["expected_slot_read_status"],
               let expectedIdentity = params["expected_plugin_identity"] else { return nil }
         let observedIdentity = slot.name.flatMap(VerifiedPluginCatalog.pluginID(forObservedName:)) ?? slot.name ?? ""
+        // A non-catalog identity is the slot label, which Logic 13 cuts to a
+        // moving width; `ObservedPluginLabel` keeps catalog identities exact.
         let matches = expectedStatus == "empty"
             ? slot.isEmpty && expectedIdentity.isEmpty
             : expectedStatus == "ok" && slot.readStatus == .occupiedReadable
-                && observedIdentity == expectedIdentity
+                && ObservedPluginLabel.sameSlotPlugin(observedIdentity, expectedIdentity)
         guard !matches else { return nil }
         return .error(HonestContract.encodeV2StateC(error: .staleTargetReference, extras: [
             "operation": operation,
@@ -5737,7 +5739,7 @@ extension AccessibilityChannel {
             return false
         }
         let identityMatches = matchingObservedPluginName
-            ? observedName.trimmingCharacters(in: .whitespacesAndNewlines) == pluginID
+            ? ObservedPluginLabel.sameSlotPlugin(observedName, pluginID)
             : VerifiedPluginCatalog.pluginID(forObservedName: observedName) == pluginID
         guard identityMatches else { return false }
         return CFEqual(slots[insert].element, originalSlot)

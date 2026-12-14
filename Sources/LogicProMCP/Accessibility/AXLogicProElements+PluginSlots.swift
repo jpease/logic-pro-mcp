@@ -828,8 +828,8 @@ extension AXLogicProElements {
             // track name is a second defense if Logic normalizes AXTitle.
             guard observedName != title, observedName != target else { return false }
             if let expectedObservedName {
-                return observedName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    == expectedObservedName
+                // The editor draws the full name; the stored slot identity may be cut.
+                return ObservedPluginLabel.header(observedName, showsIdentity: expectedObservedName)
             }
             return VerifiedPluginCatalog.pluginID(forObservedName: observedName) == pluginID
         }
