@@ -1050,6 +1050,13 @@ private func operationTraceCoverageParams(
             "mode": .string("duplicate_applyback"),
             "project_expected_path": .string(fixtures.projectPath),
         ]
+    case .pluginsSetHostParameter:
+        // Unresolvable reference: the trace starts after the confirmed input
+        // gate and the write refuses at resolution, before any channel.
+        return [
+            "target_ref": .string("ins_00000000-0000-0000-0000-000000002152"),
+            "row_label": .string("Low Pan"), "value": .double(0.55), "confirmed": .bool(true),
+        ]
     case .pluginsSetEQBandVerified:
         return [
             "track": .int(0), "insert": .int(0),

@@ -62,6 +62,7 @@ enum OperationID: String, CaseIterable, Codable, Sendable, Hashable {
     case pluginsPlanParameterChanges = "plugins.plan_parameter_changes"
     case pluginsGetChannelEQStateVerified = "plugins.get_channel_eq_state_verified"
     case pluginsSetParamVerified = "plugins.set_param_verified"
+    case pluginsSetHostParameter = "plugins.set_host_parameter"
     case pluginsSetEQBandVerified = "plugins.set_eq_band_verified"
     case pluginsInsertVerified = "plugins.insert_verified"
     case editUndo = "edit.undo"
@@ -347,7 +348,7 @@ enum OperationRegistry {
             "system.setup_arm_key", "system.setup_midi_key_commands", "system.setup_control_surface",
         ],
         ToolID.logicPlugins.rawValue: [
-            "plugins.get_inventory", "plugins.get_host_parameter_manifest", "plugins.get_param_verified", "plugins.get_channel_eq_state_verified", "plugins.plan_parameter_changes", "plugins.set_param_verified", "plugins.set_eq_band_verified", "plugins.insert_verified",
+            "plugins.get_inventory", "plugins.get_host_parameter_manifest", "plugins.get_param_verified", "plugins.get_channel_eq_state_verified", "plugins.plan_parameter_changes", "plugins.set_param_verified", "plugins.set_host_parameter", "plugins.set_eq_band_verified", "plugins.insert_verified",
         ],
         ToolID.logicEdit.rawValue: [
             "edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.paste", "edit.delete",
@@ -408,7 +409,7 @@ enum OperationRegistry {
             "setup_arm_key", "setup_midi_key_commands", "setup_control_surface",
         ],
         ToolID.logicPlugins.rawValue: [
-            "get_inventory", "get_host_parameter_manifest", "get_param_verified", "get_channel_eq_state_verified", "plan_parameter_changes", "set_param_verified", "set_eq_band_verified", "insert_verified",
+            "get_inventory", "get_host_parameter_manifest", "get_param_verified", "get_channel_eq_state_verified", "plan_parameter_changes", "set_param_verified", "set_host_parameter", "set_eq_band_verified", "insert_verified",
         ],
         ToolID.logicEdit.rawValue: [
             "undo", "redo", "cut", "copy", "paste", "delete", "select_all", "split", "join",
@@ -504,7 +505,7 @@ enum OperationRegistry {
     /// contract instead of inheriting misleading legacy-index metadata. Existing
     /// legacy/corroborated commands are unchanged; the target-ref kill switch
     /// continues to refuse this physical-only command rather than invent a fallback.
-    static let refRequiredOperationIDs: Set<OperationID> = [.mixerSetInputBusVerified, .mixerSetSendOutputVerified, .mixerSetSendBypassVerified, .mixerSetSendLevelVerified, .mixerSetSendModeVerified, .midiExportTrackMIDI, .midiReadTrackNotes]
+    static let refRequiredOperationIDs: Set<OperationID> = [.mixerSetInputBusVerified, .mixerSetSendOutputVerified, .mixerSetSendBypassVerified, .mixerSetSendLevelVerified, .mixerSetSendModeVerified, .midiExportTrackMIDI, .midiReadTrackNotes, .pluginsSetHostParameter]
 
     /// The corroboration parameter. NOT `name`: several target-bearing ops
     /// already spend `name` on an operand (`tracks.rename`'s NEW name,
@@ -808,6 +809,17 @@ enum OperationRegistry {
             ]
         ),
         (
+            // A non-catalog plug-in's Controls-view row, addressed only through
+            // an occupied-insert target_ref (no index path) and its row label.
+            .pluginsSetHostParameter,
+            "set_host_parameter",
+            Mutability.`mutating`,
+            DeadlineClass.medium,
+            VerificationPolicy.readbackRequired,
+            TargetPolicy.acceptsStableTarget,
+            ["confirmed", "row_label", "value"]
+        ),
+        (
             .pluginsSetEQBandVerified,
             "set_eq_band_verified",
             Mutability.`mutating`,
@@ -837,7 +849,7 @@ enum OperationRegistry {
             tool: .logicPlugins,
             command: entry.1,
             mutability: entry.2,
-            confirmation: .none,
+            confirmation: entry.0 == .pluginsSetHostParameter ? .l2 : .none,
             target: entry.5,
             verification: entry.4,
             retry: .neverAutomatic,

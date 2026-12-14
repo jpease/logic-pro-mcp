@@ -2584,30 +2584,59 @@ extension AccessibilityChannel {
             openerOverride: PluginWindowOpener?
         )
         case readEQState(contextIsCurrent: () -> Bool, openerOverride: PluginWindowOpener?)
+        /// `set_host_parameter`: one Controls-view row of a non-catalog insert.
+        /// It acquires its target exactly as the manifest read does (custody
+        /// context, no track selection, observed display-name binding) and
+        /// writes only inside the acquired, Controls-confirmed window.
+        case writeHostRow(
+            rowLabel: String,
+            requested: Double,
+            contextIsCurrent: () -> Bool,
+            openerOverride: PluginWindowOpener?
+        )
         case write(requested: Double, walkTarget: SliderIncrementWalk.Target?, displayUnit: String, budget: Int)
 
+        /// Acquisition under a custody context: no track selection, and every
+        /// UI change re-checks the context. Not a promise that nothing is written.
         var isRead: Bool { readContextIsCurrent != nil }
-        var isManifestRead: Bool { if case .readManifest = self { return true }; return false }
+        /// Binds through the Controls-view manifest producer, by the insert's
+        /// observed display name when the plug-in has no catalog id.
+        var isHostManifestAccess: Bool {
+            switch self {
+            case .readManifest, .writeHostRow: return true
+            case .read, .readEQState, .write: return false
+            }
+        }
         var isEQStateRead: Bool { if case .readEQState = self { return true }; return false }
         var readContextIsCurrent: (() -> Bool)? {
             switch self {
-            case let .read(_, context, _), let .readManifest(_, context, _), let .readEQState(context, _):
+            case let .read(_, context, _), let .readManifest(_, context, _), let .readEQState(context, _),
+                 let .writeHostRow(_, _, context, _):
                 return context
             case .write: return nil
             }
         }
         var readOpenerOverride: PluginWindowOpener? {
             switch self {
-            case let .read(_, _, opener), let .readManifest(_, _, opener), let .readEQState(_, opener):
+            case let .read(_, _, opener), let .readManifest(_, _, opener), let .readEQState(_, opener),
+                 let .writeHostRow(_, _, _, opener):
                 return opener
             case .write: return nil
             }
         }
         var manifestBuildFingerprint: String? {
-            if case let .readManifest(buildFingerprint, _, _) = self { return buildFingerprint }
-            return nil
+            switch self {
+            case let .readManifest(buildFingerprint, _, _): return buildFingerprint
+            case .writeHostRow: return hostParameterWriteManifestFingerprint
+            case .read, .readEQState, .write: return nil
+            }
         }
     }
+
+    /// The manifest producer needs a build fingerprint to mint a manifest. A
+    /// host-parameter write uses the manifest only to bind and classify its row,
+    /// so it supplies this fixed, never-reported value.
+    private static let hostParameterWriteManifestFingerprint = "set_host_parameter_unverified"
 
     static func defaultGetHostParameterManifest(
         params: [String: String],
@@ -2713,6 +2742,126 @@ extension AccessibilityChannel {
             )
         }
         return result
+    }
+
+    /// `logic_plugins.set_host_parameter`: write one Controls-view row of an
+    /// occupied insert whose plug-in has no `VerifiedPluginCatalog` id, by its
+    /// row label, and read the same row back. Acquisition is the manifest
+    /// read's: the referenced strip and slot are bound by observed identity and
+    /// the track is never selected. A catalog plug-in, an absent row and a row
+    /// the manifest does not classify as a settable numeric slider are refused
+    /// before any write. `ControlsViewHostParameterWriter` documents the row
+    /// shapes, the value semantics and the tolerance.
+    static func defaultSetHostParameter(
+        params: [String: String],
+        runtime: AXLogicProElements.Runtime = .production,
+        pluginWindowOpener: PluginWindowOpener? = nil
+    ) async -> ChannelResult {
+        let operation = "logic_plugins.set_host_parameter"
+        let expectedPluginIdentity = params["expected_plugin_identity"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rowLabel = params["row_label"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard params["confirmed"] == "true",
+              let trackRaw = params["track"], let track = Int(trackRaw), track >= 0,
+              let insertRaw = params["insert"], let insert = Int(insertRaw), insert >= 0,
+              let pluginAlias = params["plugin"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pluginAlias.isEmpty, !expectedPluginIdentity.isEmpty,
+              (VerifiedPluginCatalog.canonicalPluginID(from: pluginAlias) ?? pluginAlias)
+                == (VerifiedPluginCatalog.canonicalPluginID(from: expectedPluginIdentity) ?? expectedPluginIdentity),
+              !rowLabel.isEmpty,
+              let valueRaw = params["value"], let requested = Double(valueRaw), requested.isFinite,
+              let expectedPath = params["project_expected_path"], !expectedPath.isEmpty,
+              params["expected_track_name"] != nil,
+              params["expected_slot_read_status"] == "ok" else {
+            return .error(invalidParamsStateC(
+                operation,
+                "a host-parameter write requires confirmed:true, a resolved occupied insert and project binding, a row_label and a finite numeric value"
+            ))
+        }
+        let pluginID = VerifiedPluginCatalog.canonicalPluginID(from: expectedPluginIdentity) ?? expectedPluginIdentity
+        if let catalogID = VerifiedPluginCatalog.canonicalPluginID(from: pluginID) {
+            return .error(HonestContract.encodeV2StateC(error: .unsupportedParamReadback, extras: [
+                "operation": operation,
+                "target_identity": resolvedIdentity(track: track, insert: insert, pluginID: catalogID),
+                "row_label": rowLabel,
+                "refusal_reason": "catalog_plugin",
+                "what_was_attempted": "write the Controls-view row '\(rowLabel)' of a non-catalog plug-in",
+                "what_was_observed": "insert \(insert) holds the catalog plug-in \(catalogID); its parameters are written by logic_plugins.set_param_verified",
+                "use_operation": "logic_plugins.set_param_verified",
+                "safe_to_retry": false,
+                "write_attempted": false,
+            ]))
+        }
+        let modal = AXLogicProElements.dialogPresenceReason(runtime: runtime)
+        guard !modal.isBlocked else {
+            return .error(HonestContract.encodeV2StateC(error: .readbackUnavailable, extras: [
+                "operation": operation, "dialog_presence_reason": modal.rawValue,
+                "refusal_names_an_actual_dialog": modal.namesAnActualDialog, "write_attempted": false,
+            ]))
+        }
+        guard case .found(let projectWindow) = AXLogicProElements.arrangeWindowVerifiedRead(runtime: runtime),
+              case .success(.some(let document)) = AXLogicProElements.projectPickerDocumentRead(projectWindow, runtime: runtime),
+              let documentURL = URL(string: document), documentURL.isFileURL,
+              AppleScriptChannel.projectPathsMatch(expectedPath, documentURL.path) else {
+            return .error(HonestContract.encodeV2StateC(error: .projectIdentityMismatch,
+                extras: ["operation": operation, "write_attempted": false]))
+        }
+        let contextIsCurrent: () -> Bool = {
+            guard !Task.isCancelled, !AXLogicProElements.dialogPresent(runtime: runtime),
+                  case .found(let currentWindow) = AXLogicProElements.arrangeWindowVerifiedRead(runtime: runtime),
+                  CFEqual(currentWindow, projectWindow),
+                  case .success(.some(let currentDocument)) = AXLogicProElements.projectPickerDocumentRead(currentWindow, runtime: runtime),
+                  currentDocument.utf8.elementsEqual(document.utf8) else { return false }
+            return true
+        }
+        // Like the manifest read, this never cancels another menu or posts a
+        // global Escape: an open Logic popup refuses the acquisition.
+        let popupCheck: PluginPopupMenuCleaner = { runtime in
+            guard let count = logicOwnedPopupMenuWindowCount(runtime: runtime) else { return .popupCountUnavailable }
+            return count == 0 ? .noPopupObserved : .couldNotDismiss(initialPopupCount: count, remainingPopupCount: count)
+        }
+        let result = await performVerifiedParameterAccess(
+            operation: operation, referenceParams: params, track: track, insert: insert,
+            pluginID: pluginID, paramKey: "", paramAlias: rowLabel,
+            access: .writeHostRow(
+                rowLabel: rowLabel, requested: requested,
+                contextIsCurrent: contextIsCurrent, openerOverride: pluginWindowOpener
+            ),
+            writeMethod: "", runtime: runtime,
+            entryLookup: VerifiedPluginCatalog.productionEntryLookup,
+            pluginWindowOpener: pluginWindowOpener ?? livePluginWindowOpener,
+            pluginPopupMenuCleaner: popupCheck
+        )
+        guard contextIsCurrent() else {
+            return hostParameterWriteContextFailure(result, error: .projectIdentityMismatch, operation: operation)
+        }
+        return result
+    }
+
+    /// A host-parameter write whose custody context ended is reported like an
+    /// ended read, except that a write that was sent stays visible: its
+    /// requested and observed values are kept and `write_attempted` stays true.
+    static func hostParameterWriteContextFailure(
+        _ result: ChannelResult, error: HonestContract.FailureError, operation: String
+    ) -> ChannelResult {
+        let failure = parameterReadContextFailure(result, error: error, operation: operation)
+        guard let original = result.message.data(using: .utf8)
+                .flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
+              original["write_attempted"] as? Bool == true,
+              var envelope = failure.message.data(using: .utf8)
+                .flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) else {
+            return failure
+        }
+        for key in [
+            "write_attempted", "target_identity", "row_label", "observed_row_label", "row_shape",
+            "requested_value", "value_semantics", "observed_raw_value", "value_description",
+            "before_raw_value", "before_value_description", "tolerance", "tolerance_basis",
+            "ax_write_status_accepted", "write_source",
+        ] where original[key] != nil {
+            envelope[key] = original[key]
+        }
+        envelope["what_was_observed"] = "the acquired target/project context ended after the row write was sent; any observed value is unverified"
+        return .error(HonestContract.jsonString(envelope))
     }
 
     /// Internal reads share the caller's existing UI ownership; the public
@@ -2998,11 +3147,11 @@ extension AccessibilityChannel {
             : writeMethod == "ax_controls_view_checkbox_press"
         let usesControlsView = controlsViewCheckbox
             || (access.isRead && controlsReadKind != nil)
-            || access.isManifestRead
+            || access.isHostManifestAccess
         // An unqualified manifest read may bind the exact display identity
         // retained in its occupied insert reference. This flag never reaches
         // the catalog-backed parameter read/write capability decisions.
-        let matchesTargetBoundObservedPluginName = access.isManifestRead
+        let matchesTargetBoundObservedPluginName = access.isHostManifestAccess
             && VerifiedPluginCatalog.canonicalPluginID(from: pluginID) == nil
         let controlsViewRowLabel = usesControlsView
             ? VerifiedPluginCatalog.controlsViewRowLabel(
@@ -3050,7 +3199,7 @@ extension AccessibilityChannel {
         // by its measured track/plugin header first, then select and confirm
         // the view required by the write plane before any slider lookup.
         let requiringWindowSlider = false
-        if usesControlsView, !access.isManifestRead, controlsViewRowLabel == nil {
+        if usesControlsView, !access.isHostManifestAccess, controlsViewRowLabel == nil {
             return .error(HonestContract.encodeV2StateC(
                 error: .unsupportedParamReadback,
                 extras: [
@@ -3925,6 +4074,97 @@ extension AccessibilityChannel {
             return restoration
         }
         let resultAfterViewPreparation: ChannelResult = {
+        if case let .writeHostRow(rowLabel, requested, contextIsCurrent, _) = access {
+            func currentInstance() -> Bool {
+                contextIsCurrent() && targetPluginIdentityIsStable(
+                    target: target, insert: insert, pluginID: pluginID,
+                    originalSlot: slots[insert].element,
+                    matchingObservedPluginName: matchesTargetBoundObservedPluginName,
+                    runtime: runtime
+                ) && controlsViewAcquiredPluginWindowFailureStateC(
+                    acquiredWindow: window, operation: operation, identity: identity,
+                    pluginID: pluginID, trackName: trackName,
+                    matchingObservedPluginName: matchesTargetBoundObservedPluginName,
+                    runtime: runtime
+                ) == nil
+            }
+            guard currentInstance() else {
+                readContextEnded = true
+                return .error(windowIdentityUnresolvedStateC(operation, identity,
+                    "the acquired target/editor context ended before its Controls-view row was bound"))
+            }
+            guard let observation = ControlsViewParameterEnumerator.enumerate(
+                in: window,
+                buildFingerprint: hostParameterWriteManifestFingerprint,
+                runtime: runtime.ax
+            ) else {
+                return .error(HonestContract.encodeV2StateC(error: .readbackUnavailable, extras: [
+                    "operation": operation, "target_identity": identity, "row_label": rowLabel,
+                    "what_was_attempted": "enumerate the Controls-view rows to bind the requested row",
+                    "what_was_observed": "the Controls-view table or a required row/header attribute was unavailable",
+                    "write_attempted": false,
+                ]))
+            }
+            var extras: [String: Any] = [
+                "operation": operation, "target_identity": identity, "row_label": rowLabel,
+                "requested_value": requested, "value_semantics": "raw_ax_value",
+                "plugin_name": observation.identityEvidence.pluginName,
+                "canonical_plugin_identifier": NSNull(),
+                "ui_signature_fingerprint": observation.manifest.uiSignatureFingerprint,
+            ]
+            let bound: ControlsViewHostParameterWriter.Target
+            switch ControlsViewHostParameterWriter.plan(
+                rowLabel: rowLabel, requested: requested, observation: observation,
+                window: window, runtime: runtime.ax
+            ) {
+            case let .failure(refusal):
+                extras.merge(refusal.extras) { _, new in new }
+                extras["refusal_reason"] = refusal.reason
+                extras["what_was_attempted"] = "bind the Controls-view row '\(rowLabel)' to one settable numeric control"
+                extras["what_was_observed"] = refusal.observation
+                extras["safe_to_retry"] = false
+                extras["write_attempted"] = false
+                return .error(HonestContract.encodeV2StateC(error: refusal.error, extras: extras))
+            case let .success(target):
+                bound = target
+            }
+            extras.merge(bound.evidence) { _, new in new }
+            guard currentInstance() else {
+                readContextEnded = true
+                return .error(windowIdentityUnresolvedStateC(operation, identity,
+                    "the acquired target/editor context ended before the Controls-view row write"))
+            }
+            let outcome = ControlsViewHostParameterWriter.writeAndReadBack(
+                bound, requested: requested, in: window, runtime: runtime.ax, isCurrent: currentInstance
+            )
+            extras["write_attempted"] = true
+            extras["write_source"] = "ax_controls_view_slider_axvalue"
+            extras["verify_source"] = "ax_controls_view_row"
+            extras["ax_write_status_accepted"] = outcome.writeStatusAccepted
+            extras["readback_sample_count"] = outcome.sampleCount
+            extras["readback_waited_ms"] = outcome.waitedMilliseconds
+            extras["observed_raw_value"] = outcome.observed?.raw ?? NSNull()
+            extras["value_description"] = outcome.observed?.display ?? NSNull()
+            switch outcome.verdict {
+            case .contextEnded:
+                readContextEnded = true
+                extras["what_was_observed"] = "the acquired target/editor context ended after the write, before its read-back"
+                return .error(HonestContract.encodeV2StateC(error: .windowIdentityUnresolved, extras: extras))
+            case .matched:
+                return .success(verifiedParameterEnvelope(extras: extras))
+            case .mismatched:
+                extras["what_was_observed"] = "the row read back \(outcome.observed?.raw ?? .nan), not \(requested) within \(bound.tolerance)"
+                appendPluginViewRestoration(to: &extras)
+                appendOwnedEditorCleanup(to: &extras)
+                return .success(HonestContract.encodeV2StateB(reason: .readbackMismatch, extras: extras))
+            case let .unreadable(status):
+                extras["parameter_read_status"] = status
+                extras["what_was_observed"] = "the row's value could not be read after the write (\(status))"
+                appendPluginViewRestoration(to: &extras)
+                appendOwnedEditorCleanup(to: &extras)
+                return .success(HonestContract.encodeV2StateB(reason: .readbackUnavailable, extras: extras))
+            }
+        }
         if case let .readManifest(buildFingerprint, contextIsCurrent, _) = access {
             func currentInstance() -> Bool {
                 contextIsCurrent() && targetPluginIdentityIsStable(
@@ -4668,10 +4908,16 @@ extension AccessibilityChannel {
         return resultAfterViewPreparation
         }()
         let finished = finishPluginViewSessionResult(resultAfterAcquisition)
-        if access.isRead, readContextEnded {
-            return parameterReadContextFailure(finished, error: .windowIdentityUnresolved, operation: operation)
+        func contextFailure(_ error: HonestContract.FailureError) -> ChannelResult {
+            if case .writeHostRow = access {
+                return hostParameterWriteContextFailure(finished, error: error, operation: operation)
+            }
+            return parameterReadContextFailure(finished, error: error, operation: operation)
         }
-        if (access.isManifestRead || access.isEQStateRead || controlsReadKind != nil),
+        if access.isRead, readContextEnded {
+            return contextFailure(.windowIdentityUnresolved)
+        }
+        if (access.isHostManifestAccess || access.isEQStateRead || controlsReadKind != nil),
            let contextIsCurrent = access.readContextIsCurrent,
            (!contextIsCurrent() || !targetPluginIdentityIsStable(
                 target: target, insert: insert, pluginID: pluginID,
@@ -4682,7 +4928,7 @@ extension AccessibilityChannel {
             // Cleanup can yield after collection. Revalidate the occupied
             // instance, not just the project document, without requiring an
             // operation-owned editor to remain open after its successful close.
-            return parameterReadContextFailure(finished, error: .staleTargetReference, operation: operation)
+            return contextFailure(.staleTargetReference)
         }
         return finished
     }

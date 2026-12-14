@@ -7432,3 +7432,236 @@ func testIssue955ReadAcquisitionStopsWhenRankingEndsCustody(_ param: String, _ c
     #expect(fixture.targetOpenControlPressCount.value == 0)
     #expect(fixture.axActions.value.isEmpty)
 }
+
+// MARK: - #2152 set_host_parameter: one Controls-view row of a non-catalog plug-in
+
+/// The fixture's Controls-view row control, made a numeric "Low Pan" AXSlider.
+private let hostRowControlID = 100_908
+
+private func hostRowFixture(
+    pluginSlotName: String = "Frequency Selective Pan",
+    settable: Bool = true,
+    pluginWindowPresent: Bool = true,
+    openWindowOnSlotPress: Bool = false
+) -> LiveFixture {
+    let fixture = LiveFixture(
+        pluginSlotName: pluginSlotName,
+        pluginWindowPresent: pluginWindowPresent,
+        openWindowOnSlotPress: openWindowOnSlotPress,
+        controlsViewRowLabel: "Low Pan",
+        controlsViewControlRole: kAXSliderRole as String,
+        controlsViewInitiallySelected: true,
+        viewSettleDelay: 0
+    )
+    let b = fixture.builder
+    b.setAttribute(b.element(1001), kAXDocumentAttribute as String, URL(fileURLWithPath: expectedPath).absoluteString)
+    let control = b.element(hostRowControlID)
+    b.setAttribute(control, kAXValueAttribute as String, 0.0)
+    b.setAttribute(control, kAXMinValueAttribute as String, 0.0)
+    b.setAttribute(control, kAXMaxValueAttribute as String, 1.0)
+    b.setAttributeSettable(control, kAXValueAttribute as String, settable)
+    return fixture
+}
+
+/// The row's display follows its raw value the way the host draws it. An
+/// `inert` row keeps reading its original value after a write that reported
+/// success (the 2026-09-02 stock Controls-view slider observation).
+private func hostRowRuntime(_ fixture: LiveFixture, inert: Bool = false) -> AXLogicProElements.Runtime {
+    let b = fixture.builder
+    let control = b.element(hostRowControlID)
+    return parameterReadRuntime(fixture, attributeRead: { element, attribute in
+        guard CFEqual(element, control) else { return nil }
+        let stored = (b.attributeValue(control, kAXValueAttribute as String) as? NSNumber)?.doubleValue ?? 0
+        let current = inert ? 0 : stored
+        if attribute == (kAXValueAttribute as String) { return .success(NSNumber(value: current)) }
+        if attribute == (kAXValueDescriptionAttribute as String) {
+            return .success(String(format: "%.7f", current) as NSString)
+        }
+        return nil
+    })
+}
+
+private func hostRowParams(
+    plugin: String = "Frequency Selective Pan",
+    identity: String? = nil,
+    _ overrides: [String: String?] = [:]
+) -> [String: String] {
+    var params = [
+        "track": "0", "insert": "6", "plugin": plugin, "expected_plugin_identity": identity ?? plugin,
+        "project_expected_path": expectedPath, "expected_track_name": trackName,
+        "expected_slot_read_status": "ok", "row_label": "Low Pan", "value": "0.55", "confirmed": "true",
+    ]
+    for (key, value) in overrides { params[key] = value }
+    return params
+}
+
+private func hostRowWrites(_ fixture: LiveFixture, control id: Int = hostRowControlID) -> Int {
+    let element = fixture.builder.elementID(fixture.builder.element(id))
+    return fixture.axActions.value.filter { $0.element == element && $0.name == (kAXValueAttribute as String) }.count
+}
+
+@Test func testIssue2152PublicHostParameterWriteReadsBackWithoutSelectingTheTrack() async throws {
+    try await FeatureFlags.withAdr002TargetRefForTests(true) {
+        let fixture = hostRowFixture(pluginWindowPresent: false, openWindowOnSlotPress: true)
+        let router = ChannelRouter()
+        await router.register(AccessibilityChannel(runtime: .axBacked(
+            isTrusted: { true }, isLogicProRunning: { true }, hasVisibleWindow: { true },
+            logicRuntime: hostRowRuntime(fixture), canPostEvents: { false }
+        )))
+        let cache = StateCache()
+        let project = ProjectInfo(name: "AcidWashBass copy", filePath: expectedPath)
+        await cache.updateProject(project)
+        await cache.updateTracks([TrackState(id: 0, name: trackName, type: .audio)])
+        let registry = TargetRegistry()
+        let initialSnapshot = await registry.currentSnapshot
+        _ = await registry.snapshotForObservedProject(project, ifCurrent: initialSnapshot, stoppingWhen: { false })
+        let descriptor = TargetDescriptor(trackIndex: 0, trackName: trackName)
+        let fingerprint = TargetRefResolver.pluginInsertFingerprint(
+            descriptor: descriptor, insert: 6, pluginIdentity: "Frequency Selective Pan"
+        )
+        let reference = await registry.bind(kind: .pluginInsert, descriptor: descriptor, fingerprint: fingerprint)
+        let result = await PluginsDispatcher.handle(
+            verifiedGate: VerifiedOpGate(),
+            command: "set_host_parameter",
+            params: [
+                "target_ref": .string(reference.rawValue), "row_label": .string("Low Pan"),
+                "value": .double(0.55), "confirmed": .bool(true),
+            ],
+            router: router, cache: cache, targetRegistry: registry
+        )
+        let object = try #require(sharedJSONObject(sharedToolText(result)))
+
+        #expect(object["state"] as? String == "A", "set_host_parameter: \(object)")
+        #expect(object["operation"] as? String == "logic_plugins.set_host_parameter")
+        #expect(object["target_ref"] as? String == reference.rawValue)
+        #expect(object["requested_value"] as? Double == 0.55)
+        #expect(object["observed_raw_value"] as? Double == 0.55)
+        #expect(object["value_description"] as? String == "0.5500000")
+        #expect(object["before_raw_value"] as? Double == 0)
+        #expect(object["row_shape"] as? String == "single_slider")
+        #expect(object["tolerance"] as? Double == 1e-4)
+        #expect(try #require(object["write_attempted"] as? Bool))
+        #expect(try #require(object["editor_close_observed"] as? Bool))
+        #expect(hostRowWrites(fixture) == 1)
+        #expect(fixture.pluginCloseControlPressCount.value == 1)
+        // The strip is addressed by its reference; no track header is pressed or selected.
+        let headers = Set((0..<1).map { fixture.builder.elementID(fixture.builder.element(1100 + $0)) })
+        #expect(!fixture.axActions.value.contains { headers.contains($0.element) })
+        #expect(fixture.sliderWriteCount.value == 0)
+    }
+}
+
+@Test func testIssue2152HostParameterInertWriteIsStateBWithTheObservedValue() async throws {
+    let fixture = hostRowFixture()
+    let result = await AccessibilityChannel.defaultSetHostParameter(
+        params: hostRowParams(), runtime: hostRowRuntime(fixture, inert: true)
+    )
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "B")
+    #expect(object["reason"] as? String == "readback_mismatch")
+    #expect(object["requested_value"] as? Double == 0.55)
+    #expect(object["observed_raw_value"] as? Double == 0)
+    #expect(object["value_description"] as? String == "0.0000000")
+    #expect(try #require(object["ax_write_status_accepted"] as? Bool))
+    #expect(try #require(object["write_attempted"] as? Bool))
+    #expect(hostRowWrites(fixture) == 1)
+    // The editor was already open, so this operation leaves it open.
+    #expect(fixture.pluginCloseControlPressCount.value == 0)
+}
+
+@Test func testIssue2152HostParameterWritesTheSettableSliderOfTheMeasuredDisplayPair() async throws {
+    let fixture = hostRowFixture()
+    let b = fixture.builder
+    let cell = b.element(100_905)
+    let label = b.element(100_907)
+    let group = b.element(101_001)
+    let displaySlider = b.element(101_002)
+    let rawSlider = b.element(101_003)
+    let indicator = b.element(101_004)
+    b.setRole(group, kAXGroupRole as String)
+    b.setRole(displaySlider, kAXSliderRole as String)
+    b.setRole(rawSlider, kAXSliderRole as String)
+    b.setRole(indicator, kAXValueIndicatorRole as String)
+    for element in [displaySlider, rawSlider, indicator] {
+        b.setAttribute(element, kAXValueAttribute as String, 0.0)
+    }
+    b.setAttribute(rawSlider, kAXMinValueAttribute as String, 0.0)
+    b.setAttribute(rawSlider, kAXMaxValueAttribute as String, 1.0)
+    b.setAttributeSettable(rawSlider, kAXValueAttribute as String, true)
+    b.setChildren(group, [displaySlider])
+    b.setChildren(rawSlider, [indicator])
+    b.setChildren(cell, [label, group, rawSlider])
+    // Every control in the composite reports the raw slider's value; only the
+    // group-wrapped slider carries the display.
+    let runtime = parameterReadRuntime(fixture, attributeRead: { element, attribute in
+        guard [displaySlider, rawSlider, indicator].contains(where: { CFEqual($0, element) }) else { return nil }
+        let current = (b.attributeValue(rawSlider, kAXValueAttribute as String) as? NSNumber)?.doubleValue ?? 0
+        if attribute == (kAXValueAttribute as String) { return .success(NSNumber(value: current)) }
+        if attribute == (kAXValueDescriptionAttribute as String), CFEqual(element, displaySlider) {
+            return .success(String(format: "%.7f", current) as NSString)
+        }
+        return nil
+    })
+    let result = await AccessibilityChannel.defaultSetHostParameter(params: hostRowParams(), runtime: runtime)
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "A", "pair: \(object)")
+    #expect(object["row_shape"] as? String == "display_slider_pair")
+    #expect(object["row_classification"] as? String == "refused_ambiguous_control_AXSlider,AXSlider")
+    #expect(object["observed_raw_value"] as? Double == 0.55)
+    #expect(object["value_description"] as? String == "0.5500000")
+    #expect(hostRowWrites(fixture, control: 101_003) == 1)
+    #expect(hostRowWrites(fixture, control: 101_002) == 0)
+}
+
+@Test func testIssue2152HostParameterRefusesACatalogPluginBeforeAnyUI() async throws {
+    let fixture = hostRowFixture(pluginSlotName: "Compressor")
+    let result = await AccessibilityChannel.defaultSetHostParameter(
+        params: hostRowParams(plugin: "Compressor", identity: "logic.stock.effect.compressor"),
+        runtime: hostRowRuntime(fixture)
+    )
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "C")
+    #expect(object["error"] as? String == "unsupported_param_readback")
+    #expect(object["refusal_reason"] as? String == "catalog_plugin")
+    #expect(object["use_operation"] as? String == "logic_plugins.set_param_verified")
+    #expect(!(try #require(object["write_attempted"] as? Bool)))
+    #expect(fixture.axActions.value.isEmpty)
+    #expect(fixture.targetOpenControlPressCount.value == 0)
+}
+
+@Test(arguments: [
+    ("Mid Pan", true, "param_control_not_found", "row_absent"),
+    ("Low Pan", false, "unsupported_param_readback", "row_value_not_settable"),
+])
+func testIssue2152HostParameterRefusesAnAbsentOrUnsettableRowWithoutWriting(
+    _ rowLabel: String, _ settable: Bool, _ error: String, _ reason: String
+) async throws {
+    let fixture = hostRowFixture(settable: settable)
+    let result = await AccessibilityChannel.defaultSetHostParameter(
+        params: hostRowParams(["row_label": rowLabel]), runtime: hostRowRuntime(fixture)
+    )
+    let object = try #require(sharedJSONObject(result.message))
+
+    #expect(object["state"] as? String == "C")
+    #expect(object["error"] as? String == error)
+    #expect(object["refusal_reason"] as? String == reason)
+    #expect(!(try #require(object["write_attempted"] as? Bool)))
+    #expect(hostRowWrites(fixture) == 0)
+}
+
+@Test func testIssue2152HostParameterRefusesAWriteThatIsNotConfirmed() async throws {
+    let fixture = hostRowFixture()
+    for confirmation in [nil, "false"] as [String?] {
+        let result = await AccessibilityChannel.defaultSetHostParameter(
+            params: hostRowParams(["confirmed": confirmation]), runtime: hostRowRuntime(fixture)
+        )
+        let object = try #require(sharedJSONObject(result.message))
+        #expect(object["state"] as? String == "C")
+        #expect(object["error"] as? String == "invalid_params")
+        #expect(!(try #require(object["write_attempted"] as? Bool)))
+    }
+    #expect(fixture.axActions.value.isEmpty)
+}

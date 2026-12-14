@@ -564,6 +564,7 @@ struct OperationRegistryTests {
         ("logic_plugins", "plugins.get_channel_eq_state_verified", "get_channel_eq_state_verified", .readOnly, .medium, .readbackRequired),
         ("logic_plugins", "plugins.plan_parameter_changes", "plan_parameter_changes", .readOnly, .medium, .readbackRequired),
         ("logic_plugins", "plugins.set_param_verified", "set_param_verified", .mutating, .medium, .readbackRequired),
+        ("logic_plugins", "plugins.set_host_parameter", "set_host_parameter", .mutating, .medium, .readbackRequired),
         ("logic_plugins", "plugins.set_eq_band_verified", "set_eq_band_verified", .mutating, .medium, .readbackRequired),
         ("logic_plugins", "plugins.insert_verified", "insert_verified", .mutating, .medium, .readbackRequired),
     ]
@@ -602,11 +603,11 @@ struct OperationRegistryTests {
             #expect(spec.tool == tool)
             #expect(spec.command == entry.command)
             #expect(spec.mutability == entry.mutability)
-            #expect(spec.confirmation == (id == .systemClearTraces ? .l2 : .none))
+            #expect(spec.confirmation == (id == .systemClearTraces || id == .pluginsSetHostParameter ? .l2 : .none))
             #expect(spec.target == (
                 id == .pluginsGetHostParameterManifest || id == .pluginsGetParamVerified
                     || id == .pluginsGetChannelEQStateVerified || id == .pluginsPlanParameterChanges
-                    || id == .pluginsSetParamVerified
+                    || id == .pluginsSetParamVerified || id == .pluginsSetHostParameter
                     || id == .pluginsSetEQBandVerified || id == .pluginsInsertVerified
                     ? .acceptsStableTarget
                     : .none
@@ -656,7 +657,7 @@ struct OperationRegistryTests {
 
     @Test("plugin medium deadlines match server decisions")
     func pluginMediumDeadlineFlagParity() {
-        let commands = ["set_param_verified", "set_eq_band_verified", "insert_verified"]
+        let commands = ["set_param_verified", "set_host_parameter", "set_eq_band_verified", "insert_verified"]
 
         for command in commands {
             #expect(OperationRegistry.deadlineSeconds(tool: "logic_plugins", command: command) == 90)
@@ -809,6 +810,7 @@ struct OperationRegistryTests {
         ("logic_project", "export_run", .l2),
         ("logic_project", "export_resume", .l2),
         ("logic_mixer", "insert_plugin", .l2),
+        ("logic_plugins", "set_host_parameter", .l2),
         ("logic_system", "clear_traces", .l2),
         ("logic_tracks", "sort_verified", .l2),
         ("logic_project", "close", .l3),

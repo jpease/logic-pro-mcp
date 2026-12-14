@@ -73,6 +73,8 @@ struct IndexBindingCensusTests {
         let expected: Set<OperationID> = [
             .mixerSetInputBusVerified, .mixerSetSendOutputVerified, .mixerSetSendBypassVerified, .mixerSetSendLevelVerified, .mixerSetSendModeVerified,
             .midiExportTrackMIDI, .midiReadTrackNotes,
+            // #2152: a non-catalog Controls-view row is addressed only through its insert reference.
+            .pluginsSetHostParameter,
         ]
         #expect(OperationRegistry.refRequiredOperationIDs == expected)
         #expect(Self.ids { $0.indexBinding == .refRequired } == expected)

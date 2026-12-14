@@ -333,6 +333,11 @@
       "detail": "only the unknown-parameter zero-write probe ran; strict-param validation rejects it before the handler is looked up, so the handler never ran; opens a plug-in editor and Logic leaves key focus on a strip (needs product P7); needs editor-open variant (P4)"
     },
     {
+      "operation": "plugins.set_host_parameter",
+      "reason": "unknown_param_probe_only",
+      "detail": "only the unknown-parameter zero-write probe ran; strict-param validation rejects it before the handler is looked up, so the handler never ran; needs an occupied non-catalog (third-party Audio Unit) insert; no live write/readback of a Controls-view row has been run, and whether Logic 13 applies an AXValue write to that row's slider is unmeasured (a stock Controls-view slider was measured inert on 2026-09-02)"
+    },
+    {
       "operation": "plugins.set_param_verified",
       "reason": "unknown_param_probe_only",
       "detail": "only the unknown-parameter zero-write probe ran; strict-param validation rejects it before the handler is looked up, so the handler never ran; opens a plug-in editor and Logic leaves key focus on a strip (needs product P7); needs editor-open variant (P4); its track-selection step is the select ladder (selectTrackViaAX, analysis-select/REPORT.md sibling table), which cannot move the selection on Logic 13 (R5/M4-railwrite-S1), so it is blocked with tracks.select"

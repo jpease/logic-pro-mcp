@@ -189,6 +189,7 @@ struct OperationCatalogTests {
             "insert", "mode", "param", "plugin", "plugin_id", "plugin_name",
             "project_expected_path", "unit", "value",
         ],
+        .pluginsSetHostParameter: ["confirmed", "row_label", "value"],
         .pluginsSetEQBandVerified: [
             "band", "insert", "mode", "parameter", "project_expected_path", "unit", "value",
         ],

@@ -2649,6 +2649,10 @@ struct SystemDispatcher: OperationTraceDispatching {
                                           param: String, value: Float, unit: String,
                                           mode: "duplicate_applyback",
                                           project_expected_path: String }
+                  set_host_parameter -> { target_ref: String (occupied ins_ reference of a non-catalog plug-in),
+                                          row_label: String, value: Float (raw AXValue),
+                                          confirmed: true }
+                                        — Write one Controls-view slider row and read it back; catalog plug-ins use set_param_verified
                   set_eq_band_verified -> { track: Int, insert: Int, band: String,
                                              parameter: String, value: Float,
                                              unit: "raw_ax_value"|"Hz"|"dB"|"Q",
@@ -2717,7 +2721,7 @@ struct SystemDispatcher: OperationTraceDispatching {
                   logic_project    — Project lifecycle (open, save, bounce...)
                   logic_audio      — Read-only audio artifact analysis
                   logic_system     — Diagnostics + help
-                  logic_plugins    — Verified plugin reads and apply-back (get_inventory, get_host_parameter_manifest, get_param_verified, set_param_verified, set_eq_band_verified, insert_verified)
+                  logic_plugins    — Verified plugin reads and apply-back (get_inventory, get_host_parameter_manifest, get_param_verified, set_param_verified, set_host_parameter, set_eq_band_verified, insert_verified)
 
                 Resources (reads — zero tool cost):
                   logic://system/health         — System health

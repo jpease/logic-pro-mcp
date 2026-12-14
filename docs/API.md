@@ -272,6 +272,16 @@ Each field reports `read_status`, `observed_raw`, `raw_unit`, `observed_display`
 
 Two complete collections compare values and held controls; `snapshot_atomic:false` is deliberate. Matching bookends cannot detect every intervening external edit. Reading shares the verified-operation serializer with scalar reads and writes. Editor opening, temporary view changes and their restoration outcomes are reported separately from data completeness; a successful reading does not promise pristine focus or viewport restoration. Existing editors are not closed, and only an operation-owned editor may be closed. This reader does not expand scalar write support or implement full-plan application/reset/rollback (#955).
 
+`set_host_parameter` writes one Controls-view row of a plug-in that has no catalog id, such as a third-party Audio Unit, and reads the same row back:
+
+```json
+{"command":"set_host_parameter","params":{"target_ref":"ins_…","row_label":"Low Pan","value":0.55,"confirmed":true}}
+```
+
+The calls are `get_inventory` (for the `plugin_insert_ref`), `get_host_parameter_manifest` (for the row's `observed_label` and current `observed_raw_value`), `set_host_parameter`, and `get_host_parameter_manifest` again to read the row independently. The write binds its target as the manifest read does: an occupied insert reference only, no bare index, and the track is never selected. `row_label` equals a row's `observed_label`, or that label without its trailing colon (`parameters[].name`). `value` is the row slider's raw `AXValue`, not its display text; the response returns `requested_value`, `observed_raw_value`, `value_description` (the host's display), `before_raw_value`, `slider_min_value`/`slider_max_value`, `tolerance` and `tolerance_basis`.
+
+State A means the re-read row matched twice within `tolerance`: 1e-4 of the slider's `AXMinValue`..`AXMaxValue` span, or 1e-4 of max(1, |value|) when AX exposes no range. A read-back outside it, including a slider that ignores the write, is State B `readback_mismatch` with the observed values; nothing is rolled back. `confirmed: true` is required (L2). State C before any write: a catalog plug-in (`refusal_reason: catalog_plugin`, use `set_param_verified`), an absent or ambiguous row (`param_control_not_found`), a value outside the slider's range (`invalid_params`), or a row that is not a settable numeric slider (`unsupported_param_readback`). A row is accepted when the manifest classifies it `parameter_readable_AXSlider` with `value_is_settable: true`, or when it has the two-slider Controls composite measured on stock plug-ins (`refused_ambiguous_control_AXSlider,AXSlider` in the manifest); there the one settable slider, or the one that carries the display, is written. An editor the call opened is closed again and a view it changed is restored, as for the manifest read. No live round trip on Logic 13.0 has been run yet.
+
 Important constraints:
 
 - `insert_verified` requires a confirmation gate named `duplicate_applyback` when the operation can mutate an existing session.

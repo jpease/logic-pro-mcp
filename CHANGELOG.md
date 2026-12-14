@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-- No caller-facing changes have landed after the v3.20.2 source candidate.
+- `logic_plugins.set_host_parameter` writes one Controls-view slider row of a plug-in that has no catalog id, such as a third-party Audio Unit, by its row label, and reads the same row back (`target_ref` from `get_inventory`, `row_label` from `get_host_parameter_manifest`, raw numeric `value`, `confirmed: true`). It does not select the track. State A needs the read-back within 1e-4 of the slider's range; otherwise State B with the observed value. Catalog plug-ins, absent rows and rows that are not settable numeric sliders are refused before any write. Unit-tested against a fake AX tree only; no live Logic run.
 
 ---
 

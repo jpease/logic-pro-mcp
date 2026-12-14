@@ -78,6 +78,7 @@ struct OperationRegistryCoverageTests {
             .mixerSetSendLevelVerified,
             .mixerSetSendModeVerified,
             .pluginsSetParamVerified,
+            .pluginsSetHostParameter,
             .pluginsSetEQBandVerified,
             .pluginsInsertVerified,
             .tracksSelect,

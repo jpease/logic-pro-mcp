@@ -49,7 +49,8 @@ enum ControlsViewParameterEnumerator {
         /// Multiple label candidates make the row address ambiguous.
         case refusedAmbiguousLabel
 
-        fileprivate var signatureState: String {
+        /// The manifest's `classification` string for this row.
+        var signatureState: String {
             switch self {
             case .parameter(let role, true):
                 return "parameter_readable_\(role.rawValue)"

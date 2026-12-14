@@ -342,6 +342,11 @@ enum SemanticOracleTable {
         .mixerSetSendModeVerified:
             "semantic oracle pending — occupied-send mode requires its own audited write-and-restore "
             + "recipe and independent readback oracle; a same-host checked-menu receipt is not independent qualification evidence",
+        .pluginsSetHostParameter:
+            "semantic oracle pending — no live write/readback round trip of a non-catalog "
+            + "Controls-view row has been run, and the handler's re-read of the same row is the "
+            + "operation vouching for itself, not independent qualification evidence; a State-A "
+            + "fixture would claim qualification not yet earned",
         .pluginsSetEQBandVerified:
             "live 2026-08-30 evidence establishes the Channel EQ raw AXValue ranges and "
             + "one-step increment-walk behavior only; no end-to-end write/readback round "

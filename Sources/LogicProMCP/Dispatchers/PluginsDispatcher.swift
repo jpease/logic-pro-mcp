@@ -67,7 +67,7 @@ final class VerifiedPluginSagaLease: @unchecked Sendable {
 
 /// `logic_plugins` — verified plugin apply-back surface (R16 Plane 1).
 ///
-/// Commands: get_inventory, get_host_parameter_manifest, get_param_verified, get_channel_eq_state_verified, set_param_verified, set_eq_band_verified,
+/// Commands: get_inventory, get_host_parameter_manifest, get_param_verified, get_channel_eq_state_verified, set_param_verified, set_host_parameter, set_eq_band_verified,
 /// insert_verified. The dispatcher
 /// validates/normalizes input then routes through `ChannelRouter` to the
 /// AX-only verified operations (`plugin.*`). Verified ops never fall back
@@ -84,8 +84,9 @@ struct PluginsDispatcher: OperationTraceDispatching {
         name: "logic_plugins",
         description: "plan_parameter_changes takes an occupied target_ref and changes:[{param,value,unit}] and returns a read-only requested-supported-subset before-state/diff. Every request is validated before acquisition; unknown/unsupported/missing/extra fields remain visible. Raw B0 readers run under one UI lease with repeated value bookends and separate cleanup receipts. No audio mutation, atomic snapshot, retained plan or application authority. " + "get_param_verified reads one current occupied insert parameter without audio mutation. Inputs: target_ref (ins_...) and param; optional unit, project_ref, track, insert and plugin aliases only corroborate the observed binding. No value, mode, confirmation or caller-supplied project path. Raw units: threshold normalized 0..100 percentage, Channel EQ raw_ax_value, limiter_on/auto_release boolean. Compressor ratio, knee, attack, release, and makeup are read-only: raw_ax_value plus verbatim observed_display; none grants a write method. Compressor circuit_type, auto_gain, and distortion are read-only current strings; they neither open the popups nor grant write methods or complete choice lists. observed_display is verbatim, not an inferred conversion. Reads can acquire an editor and temporarily change views; data and UI cleanup outcomes are reported separately. " +
             "get_host_parameter_manifest reads every observed Controls-view row for one occupied target_ref. expected_build_fingerprint is required but explicitly reported as caller_expected_unverified because Logic's measured AX tree exposes no trusted build identifier. The manifest is read-only and unapproved; unreadable, unsupported and refused rows stay visible and never become write qualification. " +
+            "set_host_parameter -> { target_ref: occupied ins_ reference, row_label: String, value: Float, confirmed: true } writes one Controls-view slider row of a plug-in with no catalog id (e.g. a third-party Audio Unit) and reads the same row back, without selecting the track. row_label is the row's observed_label (or its parameters[].name) from get_host_parameter_manifest; value is the slider's raw AXValue, not display text. Returns requested_value, observed_raw_value and value_description; State A only when the read-back is within tolerance (1e-4 of the slider's AXMinValue..AXMaxValue span), else State B with the observed values. A catalog plug-in, an absent row, or a row that is not a settable numeric slider is State C before any write. " +
             "get_channel_eq_state_verified reads the current referenced Channel EQ insert's eight bands in one owned Controls-view acquisition. Required target_ref; optional project_ref, track, insert, plugin aliases and project_expected_path only corroborate that binding. No param, unit, value, mode or confirmation. Returns frequency/gain/Q raw_ax_value with actual host displays, Cut slope host_choice_text, separate Boolean band enable and plugin bypass observations. Missing/unstable required data is partial, never an invented zero or complete state. Stable bookends are not an atomic snapshot; editor/view acquisition and cleanup are reported separately. " +
-            "Verified plugin apply-back for Logic Pro (logic_plugins.*). Commands: get_inventory, get_host_parameter_manifest, get_param_verified, get_channel_eq_state_verified, plan_parameter_changes, set_param_verified, set_eq_band_verified, insert_verified. Unlike legacy logic_mixer.set_plugin_param (Scripter, unverified State B), this surface identifies the target track/insert/plugin/param via AX, writes, and reads back — State A only when the observed value matches within tolerance. get_inventory -> { track: Int (required, >= 0), reveal_mixer?: Bool (default false) } reads without UI actuation by default. Explicit reveal requires a positively observable non-modal Logic window; unknown windows never authorize a menu click or fallback key. Binding refusals include binding_refusal_reason and binding_refusal_header_index. It returns a drift-safe insert chain (physical slot index, read_status ok|empty|unreadable, complete). set_param_verified -> { track: Int, insert: Int, plugin: canonical logic.stock.* id or alias, param: key (e.g. gain_db), value: Float, unit: String, mode: \"duplicate_applyback\", project_expected_path: String (required) }. set_eq_band_verified -> { track: Int, insert: Int, band: String (e.g. Peak 1), parameter: String (e.g. Frequency), value: Float, unit: raw_ax_value|Hz|dB|Q, mode: \"duplicate_applyback\", project_expected_path: String (required) }. Engineering-unit Channel EQ requests are checked against Logic's AXValueDescription; no Hz-to-raw mapping is used. insert_verified -> { track: Int, insert: Int, plugin: Gain|Channel EQ|Compressor, mode: \"duplicate_applyback\", project_expected_path: String (required), expected_name: String }. PRD-007 index binding: insert_verified is `corroborated` — a bare `track` index is REFUSED with index_binding_corroboration_required; supply expected_name (the track name you expect at that index, corroborated against the live header and required to be unique across the surface) or a target_ref instead; expected_name + target_ref together is invalid_params; every binding failure is pre-write with write_attempted:false and takes no verified-op gate. mode confirmed_live is not supported in Release 1 (State C unsupported_mode). ADR-002 (on by default; disable with LOGIC_MCP_ADR002_TARGET_REF=0): set_param_verified, set_eq_band_verified, and insert_verified ALSO accept a session-stable { target_ref: String } from logic://tracks (trk_…) or logic_plugins.get_inventory (ins_…); plugin-insert refs resolve track and physical insert, and explicit track/insert values must agree when supplied or the op fails closed (stale_target_reference); when the kill-switch is set, any supplied target_ref fails closed with target_ref_unavailable; omit target_ref to use explicit selectors.",
+            "Verified plugin apply-back for Logic Pro (logic_plugins.*). Commands: get_inventory, get_host_parameter_manifest, get_param_verified, get_channel_eq_state_verified, plan_parameter_changes, set_param_verified, set_host_parameter, set_eq_band_verified, insert_verified. Unlike legacy logic_mixer.set_plugin_param (Scripter, unverified State B), this surface identifies the target track/insert/plugin/param via AX, writes, and reads back — State A only when the observed value matches within tolerance. get_inventory -> { track: Int (required, >= 0), reveal_mixer?: Bool (default false) } reads without UI actuation by default. Explicit reveal requires a positively observable non-modal Logic window; unknown windows never authorize a menu click or fallback key. Binding refusals include binding_refusal_reason and binding_refusal_header_index. It returns a drift-safe insert chain (physical slot index, read_status ok|empty|unreadable, complete). set_param_verified -> { track: Int, insert: Int, plugin: canonical logic.stock.* id or alias, param: key (e.g. gain_db), value: Float, unit: String, mode: \"duplicate_applyback\", project_expected_path: String (required) }. set_eq_band_verified -> { track: Int, insert: Int, band: String (e.g. Peak 1), parameter: String (e.g. Frequency), value: Float, unit: raw_ax_value|Hz|dB|Q, mode: \"duplicate_applyback\", project_expected_path: String (required) }. Engineering-unit Channel EQ requests are checked against Logic's AXValueDescription; no Hz-to-raw mapping is used. insert_verified -> { track: Int, insert: Int, plugin: Gain|Channel EQ|Compressor, mode: \"duplicate_applyback\", project_expected_path: String (required), expected_name: String }. PRD-007 index binding: insert_verified is `corroborated` — a bare `track` index is REFUSED with index_binding_corroboration_required; supply expected_name (the track name you expect at that index, corroborated against the live header and required to be unique across the surface) or a target_ref instead; expected_name + target_ref together is invalid_params; every binding failure is pre-write with write_attempted:false and takes no verified-op gate. mode confirmed_live is not supported in Release 1 (State C unsupported_mode). ADR-002 (on by default; disable with LOGIC_MCP_ADR002_TARGET_REF=0): set_param_verified, set_eq_band_verified, and insert_verified ALSO accept a session-stable { target_ref: String } from logic://tracks (trk_…) or logic_plugins.get_inventory (ins_…); plugin-insert refs resolve track and physical insert, and explicit track/insert values must agree when supplied or the op fails closed (stale_target_reference); when the kill-switch is set, any supplied target_ref fails closed with target_ref_unavailable; omit target_ref to use explicit selectors.",
         commandDescription: "Verified plugin command to execute"
     )
 
@@ -378,6 +379,104 @@ struct PluginsDispatcher: OperationTraceDispatching {
                 return await withWriteBoundaryArmed(traceID) {
                     await routedTextResult(router, operation: "plugin.set_param_verified",
                                            params: writeParams)
+                }
+            }
+            return await finalizeTrace(
+                TargetRefResolver.addEvidence(
+                    resolvedReference,
+                    fingerprint: resolvedFingerprint,
+                    to: result
+                ),
+                traceID: traceID
+            )
+
+        case "set_host_parameter":
+            // A non-catalog plug-in's Controls-view row. Acquisition mirrors
+            // get_host_parameter_manifest (occupied-insert target_ref only, no
+            // track selection); catalog plug-ins stay on set_param_verified.
+            let operation = "logic_plugins.set_host_parameter"
+            let allowed = OperationRegistry.spec(tool: "logic_plugins", command: command)?.allowedParams ?? []
+            guard params.keys.allSatisfy({ allowed.contains($0) || $0 == "command" }),
+                  nonEmptyString(params, "target_ref") != nil,
+                  let rowLabel = nonEmptyString(params, "row_label"),
+                  let value = doubleParamOrNil(params, "value") else {
+                return toolInvalidParamsResult(
+                    "set_host_parameter requires an occupied insert target_ref, a row_label (the Controls-view row label from get_host_parameter_manifest) and a finite numeric value (the row slider's raw AXValue)"
+                )
+            }
+            switch strictBoolParam(params, "confirmed") {
+            case .missing, .value(false):
+                let level = DestructivePolicy.promptLabel(
+                    of: OperationRegistry.spec(tool: ToolID.logicPlugins.rawValue, command: command)?.confirmation ?? .l2
+                ) ?? "L2"
+                return toolTextResult(
+                    DestructivePolicy.terminalConfirmationResponse(command: command, level: level),
+                    isError: true
+                )
+            case .value(true):
+                break
+            case .invalid(let hint):
+                return toolInvalidParamsResult("set_host_parameter \(hint)")
+            }
+            let traceID = await startTraceIfEnabled(command: command)
+            var resolvedReference: TargetReference?
+            var resolvedFingerprint: String?
+            let result = await runVerified(operation: "plugin.set_host_parameter", gate: verifiedGate) {
+                switch await TargetRefResolver.resolveMutationIndex(
+                    params,
+                    targetRegistry: targetRegistry,
+                    cache: cache,
+                    operation: operation,
+                    indexKeys: ["track"],
+                    invalidIndexResult: toolInvalidParamsResult("set_host_parameter requires target_ref"),
+                    acceptedKinds: [.pluginInsert]
+                ) {
+                case .failure(let result):
+                    return result
+                case .success(let resolved):
+                    guard let targetRegistry,
+                          let binding = resolved.binding,
+                          let project = await targetRegistry.currentProjectIdentity,
+                          let projectPath = project.projectFilePath,
+                          let plugin = TargetRefResolver.pluginInsertIdentity(from: binding),
+                          !plugin.isEmpty else {
+                        return TargetRefResolver.staleTargetReferenceResult(
+                            params["target_ref"]?.stringValue,
+                            operation: operation
+                        )
+                    }
+                    resolvedReference = resolved.reference
+                    resolvedFingerprint = binding.observedFingerprint
+                    var writeParams = [
+                        "track": String(resolved.index),
+                        "plugin": plugin,
+                        "project_expected_path": projectPath,
+                        "expected_track_name": binding.descriptor.trackName,
+                        "row_label": rowLabel,
+                        "value": String(value),
+                        "confirmed": "true",
+                    ]
+                    if let failure = applyPluginInsertBinding(
+                        resolved,
+                        params: params,
+                        writeParams: &writeParams,
+                        operation: operation
+                    ) {
+                        return failure
+                    }
+                    let result = await withWriteBoundaryArmed(traceID) {
+                        await router.route(operation: "plugin.set_host_parameter", params: writeParams)
+                    }
+                    guard !Task.isCancelled,
+                          await targetRegistry.resolve(binding.reference) != nil,
+                          await targetRegistry.currentProjectIdentity == project else {
+                        return toolTextResult(AccessibilityChannel.hostParameterWriteContextFailure(
+                            result,
+                            error: .staleTargetReference,
+                            operation: operation
+                        ))
+                    }
+                    return toolTextResult(result)
                 }
             }
             return await finalizeTrace(

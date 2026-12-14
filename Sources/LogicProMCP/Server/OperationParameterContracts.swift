@@ -528,6 +528,14 @@ extension OperationRegistry {
                 .merging(["target_ref": targetRef, "project_ref": projectRef]) { _, new in new },
                 required: [["track", "target_ref"], ["insert", "target_ref"], ["band"], ["parameter"], ["value"],
                            ["unit"], ["mode"], ["project_expected_path"]]),
+            "plugins.set_host_parameter": .init(params: [
+                "target_ref": .enforced(.string, .string("ins_lpm_contract_2152")), "project_ref": projectRef,
+                "row_label": .enforced(.string, .string("Low Pan")),
+                "value": .enforced(.number, .double(0.55)),
+                // Absent or false is refused as confirmation_required before any channel runs,
+                // as logic_mixer insert_plugin's is; it is not a schema-required key.
+                "confirmed": .enforced(.boolean, .bool(false)),
+            ], required: [["target_ref"], ["row_label"], ["value"]]),
             "plugins.set_param_verified": .init(params: pluginWriteRules(["insert", "mode", "param", "plugin", "plugin_id", "plugin_name", "project_expected_path", "track", "unit", "value"])
                 .merging(["target_ref": targetRef, "project_ref": projectRef]) { _, new in new },
                 required: [["track", "target_ref"], ["insert", "target_ref"], ["plugin", "plugin_id", "plugin_name"], ["param"],
