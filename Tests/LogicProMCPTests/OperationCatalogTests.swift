@@ -128,6 +128,8 @@ struct OperationCatalogTests {
             // the strip offers several and none is the spec's preference.
             "channel_configuration", "configuration",
             "confirmed", "insert", "name", "plugin", "plugin_name", "slot", "track_index",
+            // A third-party Audio Unit's path under the Audio Units item, and the label its slot prints.
+            "menu_path", "slot_name",
         ],
         .navigateGotoBar: ["bar"],
         .navigateGotoMarker: ["name"],

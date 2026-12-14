@@ -59,6 +59,102 @@ extension AccessibilityChannel {
         )
     }
 
+    /// Why a caller-named Audio Units menu path was refused, before anything was pressed.
+    struct AudioUnitMenuPathRefusal: Error, Equatable {
+        /// A label a caller can branch on.
+        let reason: String
+        let hint: String
+    }
+
+    /// A `menu_path` as the channel receives it: a JSON array of strings, or segments joined by `>`.
+    /// The array form is taken verbatim so a title Logic draws with surrounding whitespace can be
+    /// named exactly; the joined form is split on `>` and each segment trimmed. Nil when it is
+    /// neither.
+    static func parseMenuPath(_ raw: String) -> [String]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") {
+            guard let data = trimmed.data(using: .utf8),
+                  let segments = try? JSONDecoder().decode([String].self, from: data) else { return nil }
+            return segments
+        }
+        return trimmed.split(separator: ">", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    /// The wire form of a menu path between dispatcher and channel: a JSON array of strings.
+    static func encodeMenuPath(_ segments: [String]) -> String {
+        guard let data = try? JSONEncoder().encode(segments) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// A third-party Audio Unit's insert spec from the path a caller names under the insert menu,
+    /// e.g. `["Audio Units", "Measured Defaults", "Frequency Selective Pan"]`.
+    ///
+    /// Only paths under the Audio Units item are taken, so this does not open the rest of the insert
+    /// menu, or any other menu, to arbitrary walks. The channel configuration is NOT part of the path:
+    /// the spec appends each localized `Stereo` exactly as the stock paths do, and the caller's
+    /// `configuration` still outranks it in `leafChoice`. zh_TW draws flat `音訊單元：<maker>` items
+    /// rather than an Audio Units submenu; that shape is refused, not walked.
+    ///
+    /// The slot is read back under the last segment, plus `slotName` when Logic prints the plug-in
+    /// under a different label in the slot.
+    static func audioUnitInsertSpec(
+        menuPath: [String], pluginName: String?, slotName: String?
+    ) -> Result<PluginInsertSpec, AudioUnitMenuPathRefusal> {
+        guard menuPath.count >= 3,
+              !menuPath.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            return .failure(.init(
+                reason: "menu_path_malformed",
+                hint: "menu_path must name at least three non-empty segments: the Audio Units item, "
+                    + "the manufacturer and the plug-in, e.g. [\"Audio Units\", \"<Manufacturer>\", \"<Plug-in>\"]"
+            ))
+        }
+        let first = menuPath[0]
+        if AXLocalePolicy.pluginMenuAudioUnitsManufacturerItem.matches(first, mode: .prefix) {
+            return .failure(.init(
+                reason: "audio_units_flat_manufacturer_items_unsupported",
+                hint: "menu_path starts with '\(first)', a flat Audio Units manufacturer item: this "
+                    + "Logic locale (zh_TW) draws no Audio Units submenu, and menu_path does not walk that shape"
+            ))
+        }
+        guard AXLocalePolicy.pluginMenuAudioUnits.matches(first) else {
+            return .failure(.init(
+                reason: "menu_path_not_audio_units",
+                hint: "menu_path must start at the insert menu's Audio Units item "
+                    + "(\(AXLocalePolicy.pluginMenuAudioUnits.labels.joined(separator: ", "))); '\(first)' "
+                    + "is refused. Stock plug-ins are named with plugin_name alone"
+            ))
+        }
+        let leaf = menuPath[menuPath.count - 1]
+        if AXLocalePolicy.pluginFormatLeafPriority.contains(where: { $0.matches(leaf) }) {
+            return .failure(.init(
+                reason: "menu_path_names_channel_configuration",
+                hint: "menu_path ends in '\(leaf)', a channel configuration. End it at the plug-in and "
+                    + "name the configuration with 'configuration'"
+            ))
+        }
+        let normalizedLeaf = leaf.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pluginName,
+           pluginName.trimmingCharacters(in: .whitespacesAndNewlines)
+               .caseInsensitiveCompare(normalizedLeaf) != .orderedSame {
+            return .failure(.init(
+                reason: "plugin_name_menu_path_mismatch",
+                hint: "plugin_name '\(pluginName)' is not the last segment of menu_path ('\(leaf)'); "
+                    + "give one, or make them equal"
+            ))
+        }
+        var aliases = [normalizedLeaf]
+        if let slotName = slotName?.trimmingCharacters(in: .whitespacesAndNewlines), !slotName.isEmpty,
+           !aliases.contains(slotName) {
+            aliases.append(slotName)
+        }
+        return .success(PluginInsertSpec(
+            canonicalName: normalizedLeaf,
+            aliases: aliases,
+            menuPaths: insertPaths([menuPath])
+        ))
+    }
+
     static func defaultInsertPlugin(
         params: [String: String],
         runtime: AXLogicProElements.Runtime = .production,
@@ -91,7 +187,41 @@ extension AccessibilityChannel {
         // simply unreachable before, because the caller had no way to express it.
         let configuration = (params["configuration"] ?? params["channel_configuration"])?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let pluginName = params["plugin_name"] ?? params["plugin"] ?? params["name"],
+        let requestedName = params["plugin_name"] ?? params["plugin"] ?? params["name"]
+        // A third-party Audio Unit named by its path under the insert menu. Every refusal here comes
+        // before the Mixer is read, so nothing is pressed.
+        if let rawMenuPath = params["menu_path"] {
+            let menuPath = parseMenuPath(rawMenuPath)
+            let resolved = menuPath.map {
+                audioUnitInsertSpec(menuPath: $0, pluginName: requestedName, slotName: params["slot_name"])
+            } ?? .failure(.init(reason: "menu_path_malformed",
+                                hint: "menu_path must be an array of strings or a '>'-joined string"))
+            switch resolved {
+            case .success(let customSpec):
+                return await insertPlugin(
+                    track: track, requestedSlot: requestedSlot, configuration: configuration,
+                    spec: customSpec, menuPath: menuPath, slotName: params["slot_name"],
+                    runtime: runtime, selectPlugin: selectPlugin, rollback: rollback,
+                    readbackTimeoutMs: readbackTimeoutMs, beforePress: beforePress
+                )
+            case .failure(let refusal):
+                return .error(HonestContract.encodeStateC(
+                    error: .invalidParams,
+                    hint: refusal.hint,
+                    extras: ["menu_path_refusal": refusal.reason, "requested_menu_path": rawMenuPath,
+                             "requested_plugin_name": requestedName ?? NSNull(), "write_attempted": false]
+                ))
+            }
+        }
+        if params["slot_name"] != nil {
+            return .error(HonestContract.encodeStateC(
+                error: .invalidParams,
+                hint: "insert_plugin 'slot_name' is only taken with 'menu_path': a stock plug-in's slot "
+                    + "labels are measured, not supplied",
+                extras: ["write_attempted": false]
+            ))
+        }
+        guard let pluginName = requestedName,
               let spec = pluginInsertSpec(named: pluginName) else {
             let requestedPluginName: Any
             if let rawPluginName = params["plugin_name"] ?? params["plugin"] ?? params["name"] {
@@ -104,6 +234,35 @@ extension AccessibilityChannel {
                 hint: "unsupported plugin for insert_plugin: its menu path is not in the measured canon (stock Audio FX only)",
                 extras: ["requested_plugin_name": requestedPluginName]
             ))
+        }
+        return await insertPlugin(
+            track: track, requestedSlot: requestedSlot, configuration: configuration,
+            spec: spec, menuPath: nil, slotName: nil,
+            runtime: runtime, selectPlugin: selectPlugin, rollback: rollback,
+            readbackTimeoutMs: readbackTimeoutMs, beforePress: beforePress
+        )
+    }
+
+    /// The insert itself, once the request resolved to a spec: target the slot, walk the menu, read
+    /// the strip back. `menuPath` is the caller's Audio Units path, reported back when given.
+    private static func insertPlugin(
+        track: Int,
+        requestedSlot: Int?,
+        configuration: String?,
+        spec: PluginInsertSpec,
+        menuPath: [String]?,
+        slotName: String?,
+        runtime: AXLogicProElements.Runtime,
+        selectPlugin: (PluginInsertSpec, AXUIElement, String?, AXHelpers.Runtime) async -> MenuSelectionOutcome,
+        rollback: () -> Bool,
+        readbackTimeoutMs: Int,
+        beforePress: () -> Void
+    ) async -> ChannelResult {
+        var requestFields: [String: Any] = [:]
+        if let menuPath {
+            requestFields["menu_path"] = menuPath
+            requestFields["accepted_slot_names"] = spec.aliases
+            if let slotName { requestFields["slot_name"] = slotName }
         }
         let mixerLookup = AXLogicProElements.mixerAreaLookup(runtime: runtime)
         guard let app = AXLogicProElements.appRoot(runtime: runtime),
@@ -280,6 +439,16 @@ extension AccessibilityChannel {
                 "requested_configuration": configuration ?? "",
             ]
             refusalExtras.merge(pluginPopupMenuStateFields(popupCleanup)) { _, new in new }
+            refusalExtras.merge(requestFields) { _, new in new }
+            var hint = menuSelectionHint(selection, spec: spec)
+            if let first = menuPath?.first, case .noPathWalked(let attempts) = selection,
+               !attempts.isEmpty, attempts.allSatisfy({ $0 == .segmentMissing(first) }) {
+                // The menu opened and has no such Audio Units item: a zh_TW Logic draws flat
+                // `音訊單元：<maker>` items instead, which menu_path does not walk.
+                refusalExtras["audio_units_item_found"] = false
+                hint += ". This insert menu has no '\(first)' item; a Logic that draws flat Audio Units "
+                    + "manufacturer items (zh_TW) is not supported by menu_path"
+            }
             if !popupCleanup.isClean {
                 refusalExtras["recovery_hint"] = "Automatic popup cleanup could not establish a clean "
                     + "Logic popup-menu state after this refusal; the operation terminated because an "
@@ -287,7 +456,7 @@ extension AccessibilityChannel {
             }
             return .error(HonestContract.encodeStateC(
                 error: .axWriteFailed,
-                hint: menuSelectionHint(selection, spec: spec),
+                hint: hint,
                 extras: refusalExtras
             ))
         }
@@ -309,6 +478,7 @@ extension AccessibilityChannel {
             // request back instead of the choice would hide the entire behaviour this fix adds.
             "menu_leaf_chosen": menuLeafChosen(selection),
         ]
+        extras.merge(requestFields) { _, new in new }
         // The whole chain of this strip is read back, with each row's read status: inserting must not
         // have moved, replaced or hidden any plug-in that was already there. An unreadable row is not
         // an empty one, and an unreadable row cannot show it is unchanged.

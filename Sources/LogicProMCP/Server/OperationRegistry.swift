@@ -600,8 +600,8 @@ enum OperationRegistry {
             .l2,
             .none,
             [
-                "channel_configuration", "configuration", "confirmed", "index", "insert", "name",
-                "plugin", "plugin_name", "slot", "track", "track_index",
+                "channel_configuration", "configuration", "confirmed", "index", "insert", "menu_path", "name",
+                "plugin", "plugin_name", "slot", "slot_name", "track", "track_index",
             ]
         ),
         // #862: relative banking on the Mackie Control surface. `direction` and `count` only --

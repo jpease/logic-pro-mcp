@@ -231,7 +231,12 @@ extension OperationRegistry {
                 "confirmed": .enforced(.boolean, .bool(false)),
                 "configuration": .unconstrained("read as text and checked by the channel against the strip's menu"),
                 "channel_configuration": .unconstrained("read as text and checked by the channel against the strip's menu"),
-            ], required: [["track", "track_index", "index"], ["plugin_name", "plugin", "name"]]),
+                // A third-party Audio Unit's path under the insert menu's Audio Units item, without
+                // the channel configuration. Its last segment must equal plugin_name when both are given.
+                "menu_path": .enforced(.listOrString, .array([.string("Audio Units"), .string("Apple"), .string("Gain")])),
+                "slot_name": .enforced(.string, .string("Gain")),
+            ], required: [["track", "track_index", "index"], ["plugin_name", "plugin", "name", "menu_path"]],
+               dependentRequired: ["slot_name": ["menu_path"]]),
             "mixer.set_plugin_param": .init(params: [
                 "track": index(), "insert": index(0), "param": index(), "value": .enforced(.number, .double(0.5)),
             ], required: [["track"], ["insert"], ["param"], ["value"]]),

@@ -748,11 +748,68 @@ struct MixerDispatcher: OperationTraceDispatching {
                 )
             }
             let pluginName = stringParam(params, "plugin_name", "plugin", "name")
-            guard let spec = AccessibilityChannel.pluginInsertSpec(named: pluginName) else {
-                return toolInvalidParamsResult(
-                    "insert_plugin unsupported plugin '\(pluginName)': its menu path is not in the measured canon (stock Audio FX only, e.g. Gain, Compressor, Channel EQ, DeEsser 2, ChromaVerb)",
-                    extras: ["operation": "mixer.insert_plugin"]
-                )
+            // A third-party Audio Unit is named by its path under the insert menu's Audio Units
+            // item. The channel re-checks the same rules; refusing here keeps the confirmation
+            // prompt from being shown for a request that cannot run.
+            var menuPath: [String]?
+            if let raw = params["menu_path"] {
+                let parsed: [String]? = {
+                    if let array = raw.arrayValue {
+                        let strings = array.compactMap(\.stringValue)
+                        return strings.count == array.count ? strings : nil
+                    }
+                    return raw.stringValue.flatMap(AccessibilityChannel.parseMenuPath)
+                }()
+                guard let parsed else {
+                    return toolInvalidParamsResult(
+                        "insert_plugin 'menu_path' must be an array of strings or a ' > '-joined string",
+                        extras: ["operation": "mixer.insert_plugin"]
+                    )
+                }
+                menuPath = parsed
+            }
+            var slotName: String?
+            if let raw = params["slot_name"] {
+                guard menuPath != nil else {
+                    return toolInvalidParamsResult(
+                        "insert_plugin 'slot_name' is only taken with 'menu_path'",
+                        extras: ["operation": "mixer.insert_plugin"]
+                    )
+                }
+                guard let value = raw.stringValue,
+                      !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return toolInvalidParamsResult(
+                        "insert_plugin 'slot_name' must be a non-empty string",
+                        extras: ["operation": "mixer.insert_plugin"]
+                    )
+                }
+                slotName = value
+            }
+            let spec: AccessibilityChannel.PluginInsertSpec
+            if let menuPath {
+                // A plugin_name alias that was given (even one that conflicts and so read as "") must
+                // equal the path's last segment.
+                let namedAlias = ["plugin_name", "plugin", "name"].contains { params[$0] != nil }
+                switch AccessibilityChannel.audioUnitInsertSpec(
+                    menuPath: menuPath, pluginName: namedAlias ? pluginName : nil, slotName: slotName
+                ) {
+                case .success(let customSpec):
+                    spec = customSpec
+                case .failure(let refusal):
+                    return toolInvalidParamsResult(
+                        "insert_plugin \(refusal.hint)",
+                        extras: ["operation": "mixer.insert_plugin", "menu_path_refusal": refusal.reason,
+                                 "requested_menu_path": menuPath]
+                    )
+                }
+            } else {
+                guard let stockSpec = AccessibilityChannel.pluginInsertSpec(named: pluginName) else {
+                    return toolInvalidParamsResult(
+                        "insert_plugin unsupported plugin '\(pluginName)': its menu path is not in the measured canon (stock Audio FX only, e.g. Gain, Compressor, Channel EQ, DeEsser 2, ChromaVerb). A third-party Audio Unit is named with 'menu_path' instead",
+                        extras: ["operation": "mixer.insert_plugin"]
+                    )
+                }
+                spec = stockSpec
             }
             switch strictBoolParam(params, "confirmed") {
             case .missing, .value(false):
@@ -786,6 +843,8 @@ struct MixerDispatcher: OperationTraceDispatching {
                     "plugin_name": spec.canonicalName,
                 ]
                 if let slot { routed["slot"] = String(slot) }
+                if let menuPath { routed["menu_path"] = AccessibilityChannel.encodeMenuPath(menuPath) }
+                if let slotName { routed["slot_name"] = slotName }
                 // #871 — forward the caller's channel configuration. This map is built EXPLICITLY
                 // rather than passed through, which is why the parameter reached the registry's
                 // allow-list and the channel's reader and still did nothing on the first live run:
